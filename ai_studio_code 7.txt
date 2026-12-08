@@ -1,12 +1,21 @@
-import type { NextRequest } from "next/server";
-import { updateSession } from "@/lib/supabase/middleware";
+import { getWorkspaceContext } from "@/lib/supabase/queries";
+import { AppShell } from "@/components/layout/AppShell";
+import { DashboardView } from "@/components/dashboard/DashboardView";
 
-export async function proxy(request: NextRequest) {
-  return updateSession(request);
+export const dynamic = "force-dynamic";
+
+export default async function HomePage() {
+  const data = await getWorkspaceContext();
+
+  return (
+    <AppShell
+      profile={data.profile}
+      restaurants={data.restaurants}
+      activeRestaurant={data.activeRestaurant}
+      inventory={data.inventory}
+      orders={data.orders}
+    >
+      <DashboardView data={data} />
+    </AppShell>
+  );
 }
-
-export const config = {
-  matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
-  ],
-};

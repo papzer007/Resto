@@ -1,43 +1,587 @@
-{
-  "compilerOptions": {
-    "target": "ES2022",
-    "lib": [
-      "dom",
-      "dom.iterable",
-      "esnext"
-    ],
-    "allowJs": true,
-    "skipLibCheck": true,
-    "strict": true,
-    "noEmit": true,
-    "esModuleInterop": true,
-    "module": "esnext",
-    "moduleResolution": "bundler",
-    "resolveJsonModule": true,
-    "isolatedModules": true,
-    "jsx": "react-jsx",
-    "incremental": true,
-    "plugins": [
-      {
-        "name": "next"
-      }
-    ],
-    "paths": {
-      "@/*": [
-        "./src/*"
-      ]
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
+import {
+  computeAdjustedQuantity,
+  computeOrderTotalFcfa,
+  generateNextOrderCode,
+  validateInventoryInput,
+  validateMenuInput,
+  validateTableInput,
+} from "@/lib/operations/rules";
+import type { OrderStatus, TableStatus } from "@/types/resto";
+
+const VALID_ORDER_STATUSES: OrderStatus[] = [
+  "en_attente",
+  "en_preparation",
+  "prete",
+  "terminee",
+];
+
+const VALID_TABLE_STATUSES: TableStatus[] = ["libre", "occupee", "reservee"];
+
+function revalidateAllOperationsPaths() {
+  revalidatePath("/");
+  revalidatePath("/commandes");
+  revalidatePath("/menu");
+  revalidatePath("/tables");
+  revalidatePath("/stock");
+  revalidatePath("/rapports");
+}
+
+async function requireOwnedRestaurant(restaurantId: string) {
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) {
+    return { error: "Supabase non configuré." as const };
+  }
+
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) {
+    return { error: "Session expirée. Veuillez vous reconnecter." as const };
+  }
+
+  const { data: restaurant } = await supabase
+    .from("restaurants")
+    .select("id")
+    .eq("id", restaurantId)
+    .eq("owner_id", user.id)
+    .maybeSingle();
+
+  if (!restaurant) {
+    return { error: "Établissement introuvable ou accès refusé." as const };
+  }
+
+  return { supabase, user, restaurantId: restaurant.id as string };
+}
+
+export interface CreateOrderPayload {
+  restaurantId: string;
+  tableId: string | null;
+  tableLabelFallback?: string;
+  guestsCount: number;
+  notes: string;
+  lines: { menuItemId: string; quantity: number }[];
+}
+
+export async function createOrderAction(payload: CreateOrderPayload) {
+  const ctx = await requireOwnedRestaurant(payload.restaurantId);
+  if ("error" in ctx) return { error: ctx.error };
+
+  const cleanLines = payload.lines
+    .map((l) => ({
+      menuItemId: l.menuItemId,
+      quantity: Math.floor(Number(l.quantity) || 0),
+    }))
+    .filter((l) => l.menuItemId && l.quantity > 0);
+
+  if (cleanLines.length === 0) {
+    return { error: "Sélectionnez au moins un plat pour créer la commande." };
+  }
+
+  const guestsCount = Math.max(1, Math.floor(Number(payload.guestsCount) || 1));
+
+  let resolvedTableId: string | null = null;
+  let tableLabel = (payload.tableLabelFallback ?? "À emporter").trim() || "À emporter";
+
+  if (payload.tableId) {
+    const { data: tableRow } = await ctx.supabase
+      .from("restaurant_tables")
+      .select("id, table_number")
+      .eq("id", payload.tableId)
+      .eq("restaurant_id", ctx.restaurantId)
+      .maybeSingle();
+
+    if (!tableRow) {
+      return { error: "Table sélectionnée invalide." };
     }
-  },
-  "include": [
-    "next-env.d.ts",
-    "src/**/*.ts",
-    "src/**/*.tsx",
-    ".next/types/**/*.ts",
-    ".next/dev/types/**/*.ts"
-  ],
-  "exclude": [
-    "node_modules",
-    ".next",
-    "dist"
-  ]
+    resolvedTableId = tableRow.id as string;
+    tableLabel = `Table ${tableRow.table_number}`;
+  }
+
+  const menuIds = Array.from(new Set(cleanLines.map((l) => l.menuItemId)));
+  const { data: menuRows } = await ctx.supabase
+    .from("menu_items")
+    .select("id, name, price_fcfa, orders_count")
+    .eq("restaurant_id", ctx.restaurantId)
+    .in("id", menuIds);
+
+  const menuMap = new Map(
+    (menuRows ?? []).map((m) => [
+      m.id as string,
+      {
+        name: m.name as string,
+        priceFcfa: Number(m.price_fcfa),
+        ordersCount: Number(m.orders_count ?? 0),
+      },
+    ])
+  );
+
+  const authoritativeLines = cleanLines
+    .map((line) => {
+      const item = menuMap.get(line.menuItemId);
+      if (!item) return null;
+      return {
+        menuItemId: line.menuItemId,
+        itemName: item.name,
+        quantity: line.quantity,
+        unitPriceFcfa: item.priceFcfa,
+        currentOrdersCount: item.ordersCount,
+      };
+    })
+    .filter((l): l is NonNullable<typeof l> => l !== null);
+
+  if (authoritativeLines.length === 0) {
+    return { error: "Plats introuvables dans le menu de cet établissement." };
+  }
+
+  const totalFcfa = computeOrderTotalFcfa(
+    authoritativeLines.map((l) => ({
+      quantity: l.quantity,
+      unit_price_fcfa: l.unitPriceFcfa,
+    }))
+  );
+
+  const { data: existingCodes } = await ctx.supabase
+    .from("orders")
+    .select("order_code")
+    .eq("restaurant_id", ctx.restaurantId)
+    .order("created_at", { ascending: false })
+    .limit(50);
+
+  const orderCode = generateNextOrderCode(
+    (existingCodes ?? []) as { order_code: string }[]
+  );
+
+  const { data: createdOrder, error: insertOrderError } = await ctx.supabase
+    .from("orders")
+    .insert({
+      restaurant_id: ctx.restaurantId,
+      order_code: orderCode,
+      table_id: resolvedTableId,
+      table_label: tableLabel,
+      guests_count: guestsCount,
+      status: "en_attente",
+      total_fcfa: totalFcfa,
+      notes: payload.notes.trim(),
+    })
+    .select("id")
+    .single();
+
+  if (insertOrderError || !createdOrder) {
+    return { error: "Impossible d'enregistrer la commande." };
+  }
+
+  const { error: itemsError } = await ctx.supabase.from("order_items").insert(
+    authoritativeLines.map((l) => ({
+      order_id: createdOrder.id,
+      menu_item_id: l.menuItemId,
+      item_name: l.itemName,
+      quantity: l.quantity,
+      unit_price_fcfa: l.unitPriceFcfa,
+    }))
+  );
+
+  if (itemsError) {
+    await ctx.supabase.from("orders").delete().eq("id", createdOrder.id);
+    return { error: "Impossible d'enregistrer les plats de la commande." };
+  }
+
+  await Promise.all([
+    ...authoritativeLines.map((l) =>
+      ctx.supabase
+        .from("menu_items")
+        .update({ orders_count: l.currentOrdersCount + l.quantity })
+        .eq("id", l.menuItemId)
+        .eq("restaurant_id", ctx.restaurantId)
+    ),
+    resolvedTableId
+      ? ctx.supabase
+          .from("restaurant_tables")
+          .update({ status: "occupee" })
+          .eq("id", resolvedTableId)
+          .eq("restaurant_id", ctx.restaurantId)
+      : Promise.resolve(),
+  ]);
+
+  revalidateAllOperationsPaths();
+  return { success: true, orderId: createdOrder.id as string };
+}
+
+export async function updateOrderStatusAction(
+  restaurantId: string,
+  orderId: string,
+  status: OrderStatus
+) {
+  const ctx = await requireOwnedRestaurant(restaurantId);
+  if ("error" in ctx) return { error: ctx.error };
+
+  if (!VALID_ORDER_STATUSES.includes(status)) {
+    return { error: "Statut de commande invalide." };
+  }
+
+  const { error } = await ctx.supabase
+    .from("orders")
+    .update({ status })
+    .eq("id", orderId)
+    .eq("restaurant_id", ctx.restaurantId);
+
+  if (error) {
+    return { error: "Impossible de mettre à jour le statut." };
+  }
+
+  revalidateAllOperationsPaths();
+  return { success: true };
+}
+
+export async function deleteOrderAction(restaurantId: string, orderId: string) {
+  const ctx = await requireOwnedRestaurant(restaurantId);
+  if ("error" in ctx) return { error: ctx.error };
+
+  const { error } = await ctx.supabase
+    .from("orders")
+    .delete()
+    .eq("id", orderId)
+    .eq("restaurant_id", ctx.restaurantId);
+
+  if (error) {
+    return { error: "Impossible de supprimer la commande." };
+  }
+
+  revalidateAllOperationsPaths();
+  return { success: true };
+}
+
+export interface UpsertMenuItemPayload {
+  id?: string;
+  restaurantId: string;
+  name: string;
+  category: string;
+  description: string;
+  priceFcfa: number;
+  isAvailable: boolean;
+}
+
+export async function upsertMenuItemAction(payload: UpsertMenuItemPayload) {
+  const ctx = await requireOwnedRestaurant(payload.restaurantId);
+  if ("error" in ctx) return { error: ctx.error };
+
+  const validation = validateMenuInput({
+    name: payload.name,
+    category: payload.category,
+    priceFcfa: Number(payload.priceFcfa),
+  });
+  if (!validation.valid) {
+    return { error: validation.error };
+  }
+
+  const record = {
+    name: payload.name.trim(),
+    category: payload.category.trim(),
+    description: payload.description.trim(),
+    price_fcfa: Math.round(Number(payload.priceFcfa)),
+    is_available: Boolean(payload.isAvailable),
+  };
+
+  if (payload.id) {
+    const { error } = await ctx.supabase
+      .from("menu_items")
+      .update(record)
+      .eq("id", payload.id)
+      .eq("restaurant_id", ctx.restaurantId);
+
+    if (error) return { error: "Impossible de modifier ce plat." };
+  } else {
+    const { error } = await ctx.supabase.from("menu_items").insert({
+      ...record,
+      restaurant_id: ctx.restaurantId,
+      orders_count: 0,
+    });
+
+    if (error) return { error: "Impossible d'ajouter ce plat au menu." };
+  }
+
+  revalidateAllOperationsPaths();
+  return { success: true };
+}
+
+export async function toggleMenuAvailabilityAction(
+  restaurantId: string,
+  menuItemId: string,
+  isAvailable: boolean
+) {
+  const ctx = await requireOwnedRestaurant(restaurantId);
+  if ("error" in ctx) return { error: ctx.error };
+
+  const { error } = await ctx.supabase
+    .from("menu_items")
+    .update({ is_available: isAvailable })
+    .eq("id", menuItemId)
+    .eq("restaurant_id", ctx.restaurantId);
+
+  if (error) {
+    return { error: "Impossible de modifier la disponibilité du plat." };
+  }
+
+  revalidateAllOperationsPaths();
+  return { success: true };
+}
+
+export async function deleteMenuItemAction(
+  restaurantId: string,
+  menuItemId: string
+) {
+  const ctx = await requireOwnedRestaurant(restaurantId);
+  if ("error" in ctx) return { error: ctx.error };
+
+  const { error } = await ctx.supabase
+    .from("menu_items")
+    .delete()
+    .eq("id", menuItemId)
+    .eq("restaurant_id", ctx.restaurantId);
+
+  if (error) {
+    return { error: "Impossible de supprimer ce plat." };
+  }
+
+  revalidateAllOperationsPaths();
+  return { success: true };
+}
+
+export interface UpsertTablePayload {
+  id?: string;
+  restaurantId: string;
+  tableNumber: number;
+  capacity: number;
+  zone: string;
+  status: TableStatus;
+}
+
+export async function upsertTableAction(payload: UpsertTablePayload) {
+  const ctx = await requireOwnedRestaurant(payload.restaurantId);
+  if ("error" in ctx) return { error: ctx.error };
+
+  const tableNumber = Math.floor(Number(payload.tableNumber));
+  const capacity = Math.floor(Number(payload.capacity));
+
+  const validation = validateTableInput({
+    tableNumber,
+    capacity,
+    zone: payload.zone,
+  });
+  if (!validation.valid) {
+    return { error: validation.error };
+  }
+
+  if (!VALID_TABLE_STATUSES.includes(payload.status)) {
+    return { error: "Statut de table invalide." };
+  }
+
+  const record = {
+    table_number: tableNumber,
+    capacity,
+    zone: payload.zone.trim(),
+    status: payload.status,
+  };
+
+  if (payload.id) {
+    const { error } = await ctx.supabase
+      .from("restaurant_tables")
+      .update(record)
+      .eq("id", payload.id)
+      .eq("restaurant_id", ctx.restaurantId);
+
+    if (error) {
+      if (error.code === "23505") {
+        return { error: `La table n°${tableNumber} existe déjà.` };
+      }
+      return { error: "Impossible de modifier la table." };
+    }
+  } else {
+    const { error } = await ctx.supabase.from("restaurant_tables").insert({
+      ...record,
+      restaurant_id: ctx.restaurantId,
+    });
+
+    if (error) {
+      if (error.code === "23505") {
+        return { error: `La table n°${tableNumber} existe déjà.` };
+      }
+      return { error: "Impossible d'ajouter la table." };
+    }
+  }
+
+  revalidateAllOperationsPaths();
+  return { success: true };
+}
+
+export async function updateTableStatusAction(
+  restaurantId: string,
+  tableId: string,
+  status: TableStatus
+) {
+  const ctx = await requireOwnedRestaurant(restaurantId);
+  if ("error" in ctx) return { error: ctx.error };
+
+  if (!VALID_TABLE_STATUSES.includes(status)) {
+    return { error: "Statut de table invalide." };
+  }
+
+  const { error } = await ctx.supabase
+    .from("restaurant_tables")
+    .update({ status })
+    .eq("id", tableId)
+    .eq("restaurant_id", ctx.restaurantId);
+
+  if (error) {
+    return { error: "Impossible de changer le statut de la table." };
+  }
+
+  revalidateAllOperationsPaths();
+  return { success: true };
+}
+
+export async function deleteTableAction(restaurantId: string, tableId: string) {
+  const ctx = await requireOwnedRestaurant(restaurantId);
+  if ("error" in ctx) return { error: ctx.error };
+
+  const { error } = await ctx.supabase
+    .from("restaurant_tables")
+    .delete()
+    .eq("id", tableId)
+    .eq("restaurant_id", ctx.restaurantId);
+
+  if (error) {
+    return { error: "Impossible de supprimer la table." };
+  }
+
+  revalidateAllOperationsPaths();
+  return { success: true };
+}
+
+export interface UpsertInventoryPayload {
+  id?: string;
+  restaurantId: string;
+  name: string;
+  category: string;
+  unit: string;
+  quantity: number;
+  maxCapacity: number;
+  lowThreshold: number;
+  criticalThreshold: number;
+}
+
+export async function upsertInventoryItemAction(payload: UpsertInventoryPayload) {
+  const ctx = await requireOwnedRestaurant(payload.restaurantId);
+  if ("error" in ctx) return { error: ctx.error };
+
+  const quantity = Number(payload.quantity);
+  const maxCapacity = Number(payload.maxCapacity);
+  const lowThreshold = Number(payload.lowThreshold);
+  const criticalThreshold = Number(payload.criticalThreshold);
+
+  const validation = validateInventoryInput({
+    name: payload.name,
+    unit: payload.unit,
+    quantity,
+    maxCapacity,
+    lowThreshold,
+    criticalThreshold,
+  });
+  if (!validation.valid) {
+    return { error: validation.error };
+  }
+
+  const record = {
+    name: payload.name.trim(),
+    category: payload.category.trim() || "Ingrédients",
+    unit: payload.unit.trim(),
+    quantity,
+    max_capacity: maxCapacity,
+    low_threshold: lowThreshold,
+    critical_threshold: criticalThreshold,
+    updated_at: new Date().toISOString(),
+  };
+
+  if (payload.id) {
+    const { error } = await ctx.supabase
+      .from("inventory_items")
+      .update(record)
+      .eq("id", payload.id)
+      .eq("restaurant_id", ctx.restaurantId);
+
+    if (error) return { error: "Impossible de mettre à jour cet ingrédient." };
+  } else {
+    const { error } = await ctx.supabase.from("inventory_items").insert({
+      ...record,
+      restaurant_id: ctx.restaurantId,
+    });
+
+    if (error) return { error: "Impossible d'ajouter cet ingrédient au stock." };
+  }
+
+  revalidateAllOperationsPaths();
+  return { success: true };
+}
+
+export async function adjustInventoryQuantityAction(
+  restaurantId: string,
+  itemId: string,
+  delta: number
+) {
+  const ctx = await requireOwnedRestaurant(restaurantId);
+  if ("error" in ctx) return { error: ctx.error };
+
+  const { data: item } = await ctx.supabase
+    .from("inventory_items")
+    .select("id, quantity")
+    .eq("id", itemId)
+    .eq("restaurant_id", ctx.restaurantId)
+    .maybeSingle();
+
+  if (!item) {
+    return { error: "Ingrédient introuvable." };
+  }
+
+  const nextQuantity = computeAdjustedQuantity(Number(item.quantity), delta);
+
+  const { error } = await ctx.supabase
+    .from("inventory_items")
+    .update({
+      quantity: nextQuantity,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", itemId)
+    .eq("restaurant_id", ctx.restaurantId);
+
+  if (error) {
+    return { error: "Impossible d'ajuster la quantité." };
+  }
+
+  revalidateAllOperationsPaths();
+  return { success: true, quantity: nextQuantity };
+}
+
+export async function deleteInventoryItemAction(
+  restaurantId: string,
+  itemId: string
+) {
+  const ctx = await requireOwnedRestaurant(restaurantId);
+  if ("error" in ctx) return { error: ctx.error };
+
+  const { error } = await ctx.supabase
+    .from("inventory_items")
+    .delete()
+    .eq("id", itemId)
+    .eq("restaurant_id", ctx.restaurantId);
+
+  if (error) {
+    return { error: "Impossible de supprimer cet ingrédient." };
+  }
+
+  revalidateAllOperationsPaths();
+  return { success: true };
 }

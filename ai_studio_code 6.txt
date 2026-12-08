@@ -1,70 +1,266 @@
-import { spawn } from "node:child_process";
-import path from "node:path";
+"use server";
 
-const rawArgs = process.argv.slice(2);
-const nextArgs = [];
-let hasPort = false;
-let hasHostname = false;
+import { revalidatePath } from "next/cache";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
+import {
+  SHIFT_STATUSES,
+  validateProfileInput,
+  validateRestaurantInput,
+  validateStaffInput,
+} from "@/lib/admin/rules";
+import type { ShiftStatus, StaffRole } from "@/types/resto";
 
-for (let i = 0; i < rawArgs.length; i += 1) {
-  const arg = rawArgs[i];
-
-  if (arg === "--host") {
-    const nextVal = rawArgs[i + 1];
-    if (nextVal && !nextVal.startsWith("-")) {
-      nextArgs.push("-H", nextVal);
-      hasHostname = true;
-      i += 1;
-    }
-    continue;
-  }
-
-  if (arg.startsWith("--host=")) {
-    const val = arg.slice("--host=".length);
-    if (val) {
-      nextArgs.push("-H", val);
-      hasHostname = true;
-    }
-    continue;
-  }
-
-  if (arg === "-p" || arg === "--port" || arg.startsWith("--port=")) {
-    hasPort = true;
-  }
-
-  if (arg === "-H" || arg === "--hostname" || arg.startsWith("--hostname=")) {
-    hasHostname = true;
-  }
-
-  nextArgs.push(arg);
+function revalidateAdminPaths() {
+  revalidatePath("/");
+  revalidatePath("/personnel");
+  revalidatePath("/rapports");
+  revalidatePath("/parametres");
 }
 
-if (!hasPort) {
-  nextArgs.push("-p", "3000");
-}
-if (!hasHostname) {
-  nextArgs.push("-H", "0.0.0.0");
-}
+async function requireOwnedRestaurant(restaurantId: string) {
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return { error: "Supabase non configuré." as const };
 
-const nextBin = path.resolve(process.cwd(), "node_modules", ".bin", "next");
-const child = spawn(nextBin, ["dev", ...nextArgs], {
-  stdio: "inherit",
-  env: process.env,
-});
-
-const forwardSignal = (signal) => {
-  if (!child.killed) {
-    child.kill(signal);
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) {
+    return { error: "Session expirée. Veuillez vous reconnecter." as const };
   }
-};
 
-process.on("SIGINT", () => forwardSignal("SIGINT"));
-process.on("SIGTERM", () => forwardSignal("SIGTERM"));
+  const { data: restaurant } = await supabase
+    .from("restaurants")
+    .select("id")
+    .eq("id", restaurantId)
+    .eq("owner_id", user.id)
+    .maybeSingle();
 
-child.on("exit", (code, signal) => {
-  if (signal) {
-    process.kill(process.pid, signal);
+  if (!restaurant) {
+    return { error: "Établissement introuvable ou accès refusé." as const };
+  }
+
+  return { supabase, user, restaurantId: restaurant.id as string };
+}
+
+export interface UpsertStaffPayload {
+  id?: string;
+  restaurantId: string;
+  fullName: string;
+  role: StaffRole;
+  phone: string;
+  email: string;
+  shiftStatus: ShiftStatus;
+}
+
+export async function upsertStaffMemberAction(payload: UpsertStaffPayload) {
+  const ctx = await requireOwnedRestaurant(payload.restaurantId);
+  if ("error" in ctx) return { error: ctx.error };
+
+  const validation = validateStaffInput({
+    fullName: payload.fullName,
+    role: payload.role,
+    email: payload.email,
+  });
+  if (!validation.valid) {
+    return { error: validation.error };
+  }
+
+  if (!SHIFT_STATUSES.includes(payload.shiftStatus)) {
+    return { error: "Statut de service invalide." };
+  }
+
+  const record = {
+    full_name: payload.fullName.trim(),
+    role: payload.role,
+    phone: payload.phone.trim(),
+    email: payload.email.trim(),
+    shift_status: payload.shiftStatus,
+  };
+
+  if (payload.id) {
+    const { error } = await ctx.supabase
+      .from("staff_members")
+      .update(record)
+      .eq("id", payload.id)
+      .eq("restaurant_id", ctx.restaurantId);
+
+    if (error) return { error: "Impossible de modifier ce membre." };
   } else {
-    process.exit(code ?? 0);
+    const { error } = await ctx.supabase.from("staff_members").insert({
+      ...record,
+      restaurant_id: ctx.restaurantId,
+    });
+
+    if (error) return { error: "Impossible d'ajouter ce membre à l'équipe." };
   }
-});
+
+  revalidateAdminPaths();
+  return { success: true };
+}
+
+export async function updateStaffShiftAction(
+  restaurantId: string,
+  staffId: string,
+  shiftStatus: ShiftStatus
+) {
+  const ctx = await requireOwnedRestaurant(restaurantId);
+  if ("error" in ctx) return { error: ctx.error };
+
+  if (!SHIFT_STATUSES.includes(shiftStatus)) {
+    return { error: "Statut de service invalide." };
+  }
+
+  const { error } = await ctx.supabase
+    .from("staff_members")
+    .update({ shift_status: shiftStatus })
+    .eq("id", staffId)
+    .eq("restaurant_id", ctx.restaurantId);
+
+  if (error) return { error: "Impossible de modifier le statut de service." };
+
+  revalidateAdminPaths();
+  return { success: true };
+}
+
+export async function deleteStaffMemberAction(
+  restaurantId: string,
+  staffId: string
+) {
+  const ctx = await requireOwnedRestaurant(restaurantId);
+  if ("error" in ctx) return { error: ctx.error };
+
+  const { error } = await ctx.supabase
+    .from("staff_members")
+    .delete()
+    .eq("id", staffId)
+    .eq("restaurant_id", ctx.restaurantId);
+
+  if (error) return { error: "Impossible de supprimer ce membre." };
+
+  revalidateAdminPaths();
+  return { success: true };
+}
+
+export interface UpdateRestaurantPayload {
+  restaurantId: string;
+  name: string;
+  address: string;
+  phone: string;
+  taxRate: number;
+  isOnline: boolean;
+}
+
+export async function updateRestaurantSettingsAction(
+  payload: UpdateRestaurantPayload
+) {
+  const ctx = await requireOwnedRestaurant(payload.restaurantId);
+  if ("error" in ctx) return { error: ctx.error };
+
+  const taxRate = Number(payload.taxRate);
+  const validation = validateRestaurantInput({
+    name: payload.name,
+    taxRate,
+  });
+  if (!validation.valid) {
+    return { error: validation.error };
+  }
+
+  const { error } = await ctx.supabase
+    .from("restaurants")
+    .update({
+      name: payload.name.trim(),
+      address: payload.address.trim(),
+      phone: payload.phone.trim(),
+      tax_rate: Math.round(taxRate * 100) / 100,
+      is_online: Boolean(payload.isOnline),
+    })
+    .eq("id", ctx.restaurantId)
+    .eq("owner_id", ctx.user.id);
+
+  if (error) {
+    return { error: "Impossible de sauvegarder les paramètres." };
+  }
+
+  revalidatePath("/", "layout");
+  revalidateAdminPaths();
+  return { success: true };
+}
+
+export async function createRestaurantAction(payload: {
+  name: string;
+  address: string;
+  phone: string;
+}) {
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return { error: "Supabase non configuré." };
+
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { error: "Session expirée." };
+
+  if (!payload.name.trim()) {
+    return { error: "Le nom du nouvel établissement est obligatoire." };
+  }
+
+  const { data: created, error } = await supabase
+    .from("restaurants")
+    .insert({
+      owner_id: user.id,
+      name: payload.name.trim(),
+      address: payload.address.trim(),
+      phone: payload.phone.trim(),
+      currency: "FCFA",
+      is_online: true,
+      tax_rate: 18,
+    })
+    .select("id")
+    .single();
+
+  if (error || !created) {
+    return { error: "Impossible de créer l'établissement." };
+  }
+
+  await supabase
+    .from("profiles")
+    .update({ active_restaurant_id: created.id })
+    .eq("id", user.id);
+
+  revalidatePath("/", "layout");
+  revalidateAdminPaths();
+  return { success: true, restaurantId: created.id as string };
+}
+
+export async function updateProfileAction(payload: {
+  fullName: string;
+  role: string;
+}) {
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return { error: "Supabase non configuré." };
+
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { error: "Session expirée." };
+
+  const validation = validateProfileInput(payload);
+  if (!validation.valid) {
+    return { error: validation.error };
+  }
+
+  const { error } = await supabase
+    .from("profiles")
+    .update({
+      full_name: payload.fullName.trim(),
+      role: payload.role.trim(),
+    })
+    .eq("id", user.id);
+
+  if (error) {
+    return { error: "Impossible de mettre à jour votre profil." };
+  }
+
+  revalidatePath("/", "layout");
+  revalidateAdminPaths();
+  return { success: true };
+}

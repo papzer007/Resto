@@ -1,0 +1,637 @@
+"use client";
+
+import { useMemo, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Minus,
+  Package,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  X,
+} from "lucide-react";
+import {
+  adjustInventoryQuantityAction,
+  deleteInventoryItemAction,
+  upsertInventoryItemAction,
+} from "@/app/actions/operations";
+import { IngredientThumbnail } from "@/components/ui/FoodThumbnails";
+import {
+  getInventoryStatus,
+  type InventoryStatusLevel,
+} from "@/lib/dashboard/metrics";
+import {
+  filterInventoryItems,
+  INVENTORY_CATEGORIES,
+  INVENTORY_UNITS,
+} from "@/lib/operations/rules";
+import type { InventoryItem } from "@/types/resto";
+
+interface StockManagerProps {
+  restaurantId: string;
+  inventory: InventoryItem[];
+  initialFilter?: string;
+}
+
+function normalizeInitialFilter(
+  value?: string
+): "tous" | InventoryStatusLevel {
+  if (value === "critique" || value === "faible" || value === "suffisant") {
+    return value;
+  }
+  return "tous";
+}
+
+export function StockManager({
+  restaurantId,
+  inventory,
+  initialFilter,
+}: StockManagerProps) {
+  const router = useRouter();
+  const [levelFilter, setLevelFilter] = useState<"tous" | InventoryStatusLevel>(
+    () => normalizeInitialFilter(initialFilter)
+  );
+  const [searchQuery, setSearchQuery] = useState("");
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isPending, startTransition] = useTransition();
+
+  // Form fields
+  const [name, setName] = useState("");
+  const [category, setCategory] = useState<string>(INVENTORY_CATEGORIES[0]);
+  const [unit, setUnit] = useState<string>(INVENTORY_UNITS[0]);
+  const [quantity, setQuantity] = useState<string>("25");
+  const [maxCapacity, setMaxCapacity] = useState<string>("100");
+  const [lowThreshold, setLowThreshold] = useState<string>("25");
+  const [criticalThreshold, setCriticalThreshold] = useState<string>("10");
+
+  const summary = useMemo(() => {
+    let critique = 0;
+    let faible = 0;
+    let suffisant = 0;
+    for (const item of inventory) {
+      const level = getInventoryStatus(item).level;
+      if (level === "critique") critique += 1;
+      else if (level === "faible") faible += 1;
+      else suffisant += 1;
+    }
+    return {
+      total: inventory.length,
+      critique,
+      faible,
+      suffisant,
+    };
+  }, [inventory]);
+
+  const filteredItems = useMemo(
+    () =>
+      filterInventoryItems(inventory, {
+        level: levelFilter,
+        query: searchQuery,
+      }),
+    [inventory, levelFilter, searchQuery]
+  );
+
+  const openCreateModal = () => {
+    setEditingItem(null);
+    setName("");
+    setCategory(INVENTORY_CATEGORIES[0]);
+    setUnit(INVENTORY_UNITS[0]);
+    setQuantity("25");
+    setMaxCapacity("100");
+    setLowThreshold("25");
+    setCriticalThreshold("10");
+    setErrorMessage(null);
+    setModalOpen(true);
+  };
+
+  const openEditModal = (item: InventoryItem) => {
+    setEditingItem(item);
+    setName(item.name);
+    setCategory(item.category);
+    setUnit(item.unit);
+    setQuantity(String(item.quantity));
+    setMaxCapacity(String(item.max_capacity));
+    setLowThreshold(String(item.low_threshold));
+    setCriticalThreshold(String(item.critical_threshold));
+    setErrorMessage(null);
+    setModalOpen(true);
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage(null);
+
+    startTransition(async () => {
+      const res = await upsertInventoryItemAction({
+        id: editingItem?.id,
+        restaurantId,
+        name,
+        category,
+        unit,
+        quantity: Number(quantity),
+        maxCapacity: Number(maxCapacity),
+        lowThreshold: Number(lowThreshold),
+        criticalThreshold: Number(criticalThreshold),
+      });
+
+      if (res?.error) {
+        setErrorMessage(res.error);
+        return;
+      }
+
+      setModalOpen(false);
+      router.refresh();
+    });
+  };
+
+  const handleAdjust = (itemId: string, delta: number) => {
+    setErrorMessage(null);
+    startTransition(async () => {
+      const res = await adjustInventoryQuantityAction(
+        restaurantId,
+        itemId,
+        delta
+      );
+      if (res?.error) setErrorMessage(res.error);
+      else router.refresh();
+    });
+  };
+
+  const handleDelete = (item: InventoryItem) => {
+    setErrorMessage(null);
+    startTransition(async () => {
+      const res = await deleteInventoryItemAction(restaurantId, item.id);
+      if (res?.error) setErrorMessage(res.error);
+      else router.refresh();
+    });
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h1 className="font-display text-2xl sm:text-[28px] font-bold tracking-tight text-gray-900">
+            Gestion du stock
+          </h1>
+          <p className="mt-1 text-sm text-gray-500">
+            Surveillez vos réserves, seuils d&apos;alerte et réapprovisionnements.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={openCreateModal}
+          className="inline-flex items-center justify-center gap-2 rounded-lg bg-[var(--rm-crimson)] px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-[var(--rm-crimson-hover)] transition-colors whitespace-nowrap"
+        >
+          <Plus className="h-4 w-4" />
+          <span>Nouvel ingrédient</span>
+        </button>
+      </div>
+
+      {/* Summary KPIs */}
+      <section
+        aria-label="Synthèse de l'inventaire"
+        className="grid grid-cols-2 lg:grid-cols-4 gap-4"
+      >
+        <div className="rounded-xl border border-[var(--rm-border)] bg-white p-4 shadow-xs">
+          <p className="text-xs font-medium text-gray-500">Total références</p>
+          <p className="mt-1 font-display text-2xl font-bold text-gray-900 tabular-nums">
+            {summary.total}
+          </p>
+        </div>
+        <div className="rounded-xl border border-[var(--rm-critical-border)] bg-[var(--rm-critical-bg)] p-4 shadow-xs">
+          <p className="text-xs font-medium text-[#8f0b16]">Stock critique</p>
+          <p className="mt-1 font-display text-2xl font-bold text-[#8f0b16] tabular-nums">
+            {summary.critique}
+          </p>
+        </div>
+        <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 shadow-xs">
+          <p className="text-xs font-medium text-amber-800">Stock faible</p>
+          <p className="mt-1 font-display text-2xl font-bold text-amber-700 tabular-nums">
+            {summary.faible}
+          </p>
+        </div>
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 shadow-xs">
+          <p className="text-xs font-medium text-emerald-800">Stock suffisant</p>
+          <p className="mt-1 font-display text-2xl font-bold text-emerald-700 tabular-nums">
+            {summary.suffisant}
+          </p>
+        </div>
+      </section>
+
+      {errorMessage && !modalOpen && (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+        >
+          {errorMessage}
+        </div>
+      )}
+
+      {/* Filter bar */}
+      <div className="rounded-xl border border-[var(--rm-border)] bg-white p-4 shadow-xs flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { key: "tous", label: "Tout", count: summary.total },
+              { key: "critique", label: "Critique", count: summary.critique },
+              { key: "faible", label: "Faible", count: summary.faible },
+              { key: "suffisant", label: "Suffisant", count: summary.suffisant },
+            ] as const
+          ).map((tab) => {
+            const active = levelFilter === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setLevelFilter(tab.key)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  active
+                    ? "bg-[var(--rm-crimson)] text-white"
+                    : "bg-gray-100 text-gray-600 hover:bg-gray-200"
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
+                    active ? "bg-white/20 text-white" : "bg-white text-gray-700"
+                  }`}
+                >
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="relative w-full lg:w-72">
+          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Rechercher un ingrédient..."
+            aria-label="Rechercher un ingrédient"
+            className="w-full rounded-lg border border-gray-200 bg-gray-50/70 py-2 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 focus:border-[var(--rm-crimson)] focus:bg-white focus:outline-none"
+          />
+        </div>
+      </div>
+
+      {/* Inventory List */}
+      <section className="rounded-xl border border-[var(--rm-border)] bg-white shadow-xs overflow-hidden">
+        {filteredItems.length === 0 ? (
+          <div className="p-10 text-center">
+            <Package className="mx-auto h-9 w-9 text-gray-300" />
+            <p className="mt-3 text-sm font-medium text-gray-700">
+              Aucun ingrédient dans cette vue.
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-gray-100">
+            {filteredItems.map((item) => {
+              const status = getInventoryStatus(item);
+              const barColor =
+                status.level === "critique"
+                  ? "bg-[#dc2626]"
+                  : status.level === "faible"
+                    ? "bg-[#f59e0b]"
+                    : "bg-[#6ab04c]";
+
+              return (
+                <div
+                  key={item.id}
+                  className="p-4 sm:px-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-gray-50/60 transition-colors"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0 lg:w-64 shrink-0">
+                    <IngredientThumbnail name={item.name} />
+                    <div className="min-w-0">
+                      <h2 className="truncate font-display text-sm font-bold text-gray-900">
+                        {item.name}
+                      </h2>
+                      <p className="text-xs text-gray-500">
+                        {item.category} • Seuil critique :{" "}
+                        {item.critical_threshold} {item.unit}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Progress & Status */}
+                  <div className="flex-1 min-w-0 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="inline-flex items-center gap-1.5 font-semibold">
+                        {status.level === "suffisant" ? (
+                          <>
+                            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                            <span className="text-emerald-700">
+                              {status.label}
+                            </span>
+                          </>
+                        ) : status.level === "faible" ? (
+                          <>
+                            <AlertTriangle className="h-4 w-4 text-amber-500" />
+                            <span className="text-amber-700">
+                              {status.label}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <AlertTriangle className="h-4 w-4 text-red-600" />
+                            <span className="text-red-700">{status.label}</span>
+                          </>
+                        )}
+                      </span>
+
+                      <span className="font-semibold text-gray-800 tabular-nums">
+                        {item.quantity} / {item.max_capacity} {item.unit}
+                      </span>
+                    </div>
+
+                    <div className="h-2.5 w-full overflow-hidden rounded-full bg-gray-100">
+                      <div
+                        className={`h-full rounded-full transition-all ${barColor}`}
+                        style={{ width: `${status.percent}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Quick Adjustments & Actions */}
+                  <div className="flex flex-wrap items-center justify-between lg:justify-end gap-2 shrink-0">
+                    <div className="flex items-center gap-1 rounded-lg border border-gray-200 bg-white p-1">
+                      <button
+                        type="button"
+                        disabled={isPending || item.quantity <= 0}
+                        onClick={() => handleAdjust(item.id, -5)}
+                        aria-label={`Retirer 5 ${item.unit} de ${item.name}`}
+                        className="rounded px-2 py-1 text-xs font-semibold text-gray-600 hover:bg-gray-100 disabled:opacity-40"
+                      >
+                        -5
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isPending || item.quantity <= 0}
+                        onClick={() => handleAdjust(item.id, -1)}
+                        aria-label={`Retirer 1 ${item.unit} de ${item.name}`}
+                        className="rounded p-1 text-gray-700 hover:bg-gray-100 disabled:opacity-40"
+                      >
+                        <Minus className="h-3.5 w-3.5" />
+                      </button>
+                      <span className="px-2 text-xs font-bold text-gray-900 tabular-nums">
+                        {item.quantity} {item.unit}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isPending}
+                        onClick={() => handleAdjust(item.id, 1)}
+                        aria-label={`Ajouter 1 ${item.unit} de ${item.name}`}
+                        className="rounded p-1 text-gray-700 hover:bg-gray-100 disabled:opacity-40"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isPending}
+                        onClick={() => handleAdjust(item.id, 5)}
+                        aria-label={`Ajouter 5 ${item.unit} de ${item.name}`}
+                        className="rounded px-2 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-40"
+                      >
+                        +5
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(item)}
+                      aria-label={`Modifier ${item.name}`}
+                      className="rounded-lg p-1.5 text-gray-500 hover:bg-gray-100 hover:text-gray-900"
+                    >
+                      <Pencil className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isPending}
+                      onClick={() => handleDelete(item)}
+                      aria-label={`Supprimer ${item.name}`}
+                      className="rounded-lg p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Create / Edit Inventory Modal */}
+      {modalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="stock-modal-title"
+        >
+          <div className="w-full max-w-lg rounded-2xl border border-[var(--rm-border)] bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-4">
+              <h2
+                id="stock-modal-title"
+                className="font-display text-lg font-bold text-gray-900"
+              >
+                {editingItem
+                  ? `Modifier ${editingItem.name}`
+                  : "Ajouter un ingrédient"}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                aria-label="Fermer la fenêtre"
+                className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+              {errorMessage && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700"
+                >
+                  {errorMessage}
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="stock-name"
+                  className="block text-xs font-semibold text-gray-700 mb-1.5"
+                >
+                  Nom de l&apos;ingrédient
+                </label>
+                <input
+                  id="stock-name"
+                  type="text"
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Ex. : Huile végétale"
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-900 focus:border-[var(--rm-crimson)] focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="stock-category"
+                    className="block text-xs font-semibold text-gray-700 mb-1.5"
+                  >
+                    Catégorie
+                  </label>
+                  <select
+                    id="stock-category"
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                    className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 focus:border-[var(--rm-crimson)] focus:outline-none"
+                  >
+                    {INVENTORY_CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="stock-unit"
+                    className="block text-xs font-semibold text-gray-700 mb-1.5"
+                  >
+                    Unité
+                  </label>
+                  <select
+                    id="stock-unit"
+                    value={unit}
+                    onChange={(e) => setUnit(e.target.value)}
+                    className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 focus:border-[var(--rm-crimson)] focus:outline-none"
+                  >
+                    {INVENTORY_UNITS.map((u) => (
+                      <option key={u} value={u}>
+                        {u}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="stock-qty"
+                    className="block text-xs font-semibold text-gray-700 mb-1.5"
+                  >
+                    Quantité actuelle
+                  </label>
+                  <input
+                    id="stock-qty"
+                    type="number"
+                    min={0}
+                    step="0.5"
+                    required
+                    value={quantity}
+                    onChange={(e) => setQuantity(e.target.value)}
+                    className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-900 tabular-nums focus:border-[var(--rm-crimson)] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="stock-max"
+                    className="block text-xs font-semibold text-gray-700 mb-1.5"
+                  >
+                    Capacité maximale
+                  </label>
+                  <input
+                    id="stock-max"
+                    type="number"
+                    min={1}
+                    step="0.5"
+                    required
+                    value={maxCapacity}
+                    onChange={(e) => setMaxCapacity(e.target.value)}
+                    className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-900 tabular-nums focus:border-[var(--rm-crimson)] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="stock-low"
+                    className="block text-xs font-semibold text-gray-700 mb-1.5"
+                  >
+                    Seuil stock faible
+                  </label>
+                  <input
+                    id="stock-low"
+                    type="number"
+                    min={0}
+                    step="0.5"
+                    required
+                    value={lowThreshold}
+                    onChange={(e) => setLowThreshold(e.target.value)}
+                    className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-900 tabular-nums focus:border-[var(--rm-crimson)] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="stock-critical"
+                    className="block text-xs font-semibold text-gray-700 mb-1.5"
+                  >
+                    Seuil stock critique
+                  </label>
+                  <input
+                    id="stock-critical"
+                    type="number"
+                    min={0}
+                    step="0.5"
+                    required
+                    value={criticalThreshold}
+                    onChange={(e) => setCriticalThreshold(e.target.value)}
+                    className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-900 tabular-nums focus:border-[var(--rm-crimson)] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={isPending}
+                  className="rounded-lg bg-[var(--rm-crimson)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--rm-crimson-hover)] disabled:opacity-50"
+                >
+                  {isPending
+                    ? "Enregistrement..."
+                    : editingItem
+                      ? "Enregistrer"
+                      : "Ajouter"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

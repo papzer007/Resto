@@ -1,0 +1,525 @@
+"use client";
+
+import { useMemo, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import {
+  Mail,
+  Pencil,
+  Phone,
+  Plus,
+  Search,
+  Trash2,
+  Users,
+  X,
+} from "lucide-react";
+import {
+  deleteStaffMemberAction,
+  updateStaffShiftAction,
+  upsertStaffMemberAction,
+} from "@/app/actions/admin";
+import {
+  filterStaffMembers,
+  getShiftStatusMeta,
+  STAFF_ROLES,
+} from "@/lib/admin/rules";
+import type { ShiftStatus, StaffMember, StaffRole } from "@/types/resto";
+
+interface StaffManagerProps {
+  restaurantId: string;
+  staff: StaffMember[];
+}
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/);
+  if (parts.length === 0) return "RM";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] ?? ""}${parts[parts.length - 1][0] ?? ""}`.toUpperCase();
+}
+
+export function StaffManager({ restaurantId, staff }: StaffManagerProps) {
+  const router = useRouter();
+  const [roleFilter, setRoleFilter] = useState<"Tous" | StaffRole>("Tous");
+  const [shiftFilter, setShiftFilter] = useState<"tous" | ShiftStatus>("tous");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingMember, setEditingMember] = useState<StaffMember | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isPending, startTransition] = useTransition();
+
+  // Form fields
+  const [fullName, setFullName] = useState("");
+  const [role, setRole] = useState<StaffRole>("Serveur");
+  const [phone, setPhone] = useState("");
+  const [email, setEmail] = useState("");
+  const [shiftStatus, setShiftStatus] = useState<ShiftStatus>("en_service");
+
+  const stats = useMemo(() => {
+    return {
+      total: staff.length,
+      enService: staff.filter((m) => m.shift_status === "en_service").length,
+      pause: staff.filter((m) => m.shift_status === "pause").length,
+      horsService: staff.filter((m) => m.shift_status === "hors_service").length,
+    };
+  }, [staff]);
+
+  const filteredStaff = useMemo(
+    () =>
+      filterStaffMembers(staff, {
+        role: roleFilter,
+        shiftStatus: shiftFilter,
+        query: searchQuery,
+      }),
+    [staff, roleFilter, shiftFilter, searchQuery]
+  );
+
+  const openCreateModal = () => {
+    setEditingMember(null);
+    setFullName("");
+    setRole("Serveur");
+    setPhone("");
+    setEmail("");
+    setShiftStatus("en_service");
+    setErrorMessage(null);
+    setModalOpen(true);
+  };
+
+  const openEditModal = (member: StaffMember) => {
+    setEditingMember(member);
+    setFullName(member.full_name);
+    setRole(member.role);
+    setPhone(member.phone ?? "");
+    setEmail(member.email ?? "");
+    setShiftStatus(member.shift_status);
+    setErrorMessage(null);
+    setModalOpen(true);
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage(null);
+
+    startTransition(async () => {
+      const res = await upsertStaffMemberAction({
+        id: editingMember?.id,
+        restaurantId,
+        fullName,
+        role,
+        phone,
+        email,
+        shiftStatus,
+      });
+
+      if (res?.error) {
+        setErrorMessage(res.error);
+        return;
+      }
+
+      setModalOpen(false);
+      router.refresh();
+    });
+  };
+
+  const handleShiftChange = (staffId: string, nextShift: ShiftStatus) => {
+    setErrorMessage(null);
+    startTransition(async () => {
+      const res = await updateStaffShiftAction(restaurantId, staffId, nextShift);
+      if (res?.error) setErrorMessage(res.error);
+      else router.refresh();
+    });
+  };
+
+  const handleDelete = (member: StaffMember) => {
+    setErrorMessage(null);
+    startTransition(async () => {
+      const res = await deleteStaffMemberAction(restaurantId, member.id);
+      if (res?.error) setErrorMessage(res.error);
+      else router.refresh();
+    });
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h1 className="font-display text-2xl sm:text-[28px] font-bold tracking-tight text-gray-900">
+            Personnel
+          </h1>
+          <p className="mt-1 text-sm text-gray-500">
+            Administrez votre brigade en cuisine, en salle et en caisse.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={openCreateModal}
+          className="inline-flex items-center justify-center gap-2 rounded-lg bg-[var(--rm-crimson)] px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-[var(--rm-crimson-hover)] transition-colors whitespace-nowrap"
+        >
+          <Plus className="h-4 w-4" />
+          <span>Ajouter un membre</span>
+        </button>
+      </div>
+
+      {/* Summary Strip */}
+      <section
+        aria-label="Effectif en service"
+        className="grid grid-cols-2 lg:grid-cols-4 gap-4"
+      >
+        <div className="rounded-xl border border-[var(--rm-border)] bg-white p-4 shadow-xs">
+          <p className="text-xs font-medium text-gray-500">Total équipe</p>
+          <p className="mt-1 font-display text-2xl font-bold text-gray-900 tabular-nums">
+            {stats.total}
+          </p>
+        </div>
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 shadow-xs">
+          <p className="text-xs font-medium text-emerald-800">En service</p>
+          <p className="mt-1 font-display text-2xl font-bold text-emerald-700 tabular-nums">
+            {stats.enService}
+          </p>
+        </div>
+        <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 shadow-xs">
+          <p className="text-xs font-medium text-amber-800">En pause</p>
+          <p className="mt-1 font-display text-2xl font-bold text-amber-700 tabular-nums">
+            {stats.pause}
+          </p>
+        </div>
+        <div className="rounded-xl border border-[var(--rm-border)] bg-white p-4 shadow-xs">
+          <p className="text-xs font-medium text-gray-500">Hors service</p>
+          <p className="mt-1 font-display text-2xl font-bold text-gray-700 tabular-nums">
+            {stats.horsService}
+          </p>
+        </div>
+      </section>
+
+      {errorMessage && !modalOpen && (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+        >
+          {errorMessage}
+        </div>
+      )}
+
+      {/* Filter Bar */}
+      <div className="rounded-xl border border-[var(--rm-border)] bg-white p-4 shadow-xs flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(["Tous", ...STAFF_ROLES] as const).map((r) => {
+            const active = roleFilter === r;
+            return (
+              <button
+                key={r}
+                type="button"
+                onClick={() => setRoleFilter(r)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  active
+                    ? "bg-[var(--rm-crimson)] text-white"
+                    : "bg-gray-100 text-gray-600 hover:bg-gray-200"
+                }`}
+              >
+                {r}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+          <select
+            aria-label="Filtrer par présence"
+            value={shiftFilter}
+            onChange={(e) =>
+              setShiftFilter(e.target.value as "tous" | ShiftStatus)
+            }
+            className="rounded-lg border border-gray-200 bg-gray-50/70 px-3 py-2 text-xs font-semibold text-gray-700 focus:border-[var(--rm-crimson)] focus:outline-none"
+          >
+            <option value="tous">Tous les créneaux</option>
+            <option value="en_service">En service</option>
+            <option value="pause">En pause</option>
+            <option value="hors_service">Hors service</option>
+          </select>
+
+          <div className="relative w-full sm:w-64">
+            <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Rechercher un membre..."
+              aria-label="Rechercher un membre"
+              className="w-full rounded-lg border border-gray-200 bg-gray-50/70 py-2 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 focus:border-[var(--rm-crimson)] focus:bg-white focus:outline-none"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Staff Grid */}
+      {filteredStaff.length === 0 ? (
+        <div className="rounded-xl border border-[var(--rm-border)] bg-white p-10 text-center shadow-xs">
+          <Users className="mx-auto h-9 w-9 text-gray-300" />
+          <p className="mt-3 text-sm font-medium text-gray-700">
+            Aucun membre trouvé pour ces critères.
+          </p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+          {filteredStaff.map((member) => {
+            const shiftMeta = getShiftStatusMeta(member.shift_status);
+            return (
+              <article
+                key={member.id}
+                className="rounded-xl border border-[var(--rm-border)] bg-white p-5 shadow-xs flex flex-col justify-between gap-4"
+              >
+                <div className="space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#fdf0f1] font-display text-sm font-bold text-[var(--rm-crimson)]">
+                        {getInitials(member.full_name)}
+                      </div>
+                      <div className="min-w-0">
+                        <h2 className="truncate font-display text-base font-bold text-gray-900">
+                          {member.full_name}
+                        </h2>
+                        <p className="text-xs font-medium text-gray-500">
+                          {member.role}
+                        </p>
+                      </div>
+                    </div>
+
+                    <span
+                      className={`rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap ${shiftMeta.pillClasses}`}
+                    >
+                      {shiftMeta.label}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1.5 text-xs text-gray-600">
+                    {member.phone && (
+                      <p className="flex items-center gap-2 tabular-nums">
+                        <Phone className="h-3.5 w-3.5 text-gray-400 shrink-0" />
+                        <span className="truncate">{member.phone}</span>
+                      </p>
+                    )}
+                    {member.email && (
+                      <p className="flex items-center gap-2">
+                        <Mail className="h-3.5 w-3.5 text-gray-400 shrink-0" />
+                        <span className="truncate">{member.email}</span>
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="space-y-3 border-t border-gray-100 pt-3.5">
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { key: "en_service", label: "En service" },
+                        { key: "pause", label: "Pause" },
+                        { key: "hors_service", label: "Repos" },
+                      ] as const
+                    ).map((opt) => {
+                      const active = member.shift_status === opt.key;
+                      return (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          disabled={isPending || active}
+                          onClick={() => handleShiftChange(member.id, opt.key)}
+                          className={`rounded-md py-1.5 text-[11px] font-semibold transition-colors ${
+                            active
+                              ? "bg-gray-900 text-white"
+                              : "bg-gray-100 text-gray-600 hover:bg-gray-200"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center justify-end gap-1">
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(member)}
+                      aria-label={`Modifier ${member.full_name}`}
+                      className="rounded-lg p-1.5 text-gray-500 hover:bg-gray-100 hover:text-gray-900"
+                    >
+                      <Pencil className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isPending}
+                      onClick={() => handleDelete(member)}
+                      aria-label={`Supprimer ${member.full_name}`}
+                      className="rounded-lg p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Create / Edit Staff Modal */}
+      {modalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="staff-modal-title"
+        >
+          <div className="w-full max-w-lg rounded-2xl border border-[var(--rm-border)] bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-4">
+              <h2
+                id="staff-modal-title"
+                className="font-display text-lg font-bold text-gray-900"
+              >
+                {editingMember
+                  ? `Modifier ${editingMember.full_name}`
+                  : "Ajouter un membre"}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                aria-label="Fermer la fenêtre"
+                className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+              {errorMessage && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700"
+                >
+                  {errorMessage}
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="staff-fullname"
+                  className="block text-xs font-semibold text-gray-700 mb-1.5"
+                >
+                  Nom complet
+                </label>
+                <input
+                  id="staff-fullname"
+                  type="text"
+                  required
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Ex. : Aminata Diallo"
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-900 focus:border-[var(--rm-crimson)] focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="staff-role"
+                    className="block text-xs font-semibold text-gray-700 mb-1.5"
+                  >
+                    Poste / Rôle
+                  </label>
+                  <select
+                    id="staff-role"
+                    value={role}
+                    onChange={(e) => setRole(e.target.value as StaffRole)}
+                    className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 focus:border-[var(--rm-crimson)] focus:outline-none"
+                  >
+                    {STAFF_ROLES.map((r) => (
+                      <option key={r} value={r}>
+                        {r}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="staff-shift"
+                    className="block text-xs font-semibold text-gray-700 mb-1.5"
+                  >
+                    Statut de service
+                  </label>
+                  <select
+                    id="staff-shift"
+                    value={shiftStatus}
+                    onChange={(e) =>
+                      setShiftStatus(e.target.value as ShiftStatus)
+                    }
+                    className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 focus:border-[var(--rm-crimson)] focus:outline-none"
+                  >
+                    <option value="en_service">En service</option>
+                    <option value="pause">En pause</option>
+                    <option value="hors_service">Hors service</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="staff-phone"
+                    className="block text-xs font-semibold text-gray-700 mb-1.5"
+                  >
+                    Téléphone
+                  </label>
+                  <input
+                    id="staff-phone"
+                    type="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="+221 77 123 45 67"
+                    className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-900 focus:border-[var(--rm-crimson)] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="staff-email"
+                    className="block text-xs font-semibold text-gray-700 mb-1.5"
+                  >
+                    E-mail
+                  </label>
+                  <input
+                    id="staff-email"
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="membre@legourmet.com"
+                    className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-900 focus:border-[var(--rm-crimson)] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={isPending}
+                  className="rounded-lg bg-[var(--rm-crimson)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--rm-crimson-hover)] disabled:opacity-50"
+                >
+                  {isPending
+                    ? "Enregistrement..."
+                    : editingMember
+                      ? "Enregistrer"
+                      : "Ajouter"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

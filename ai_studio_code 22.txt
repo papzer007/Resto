@@ -1,0 +1,572 @@
+"use client";
+
+import { useMemo, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import {
+  Eye,
+  Pencil,
+  Plus,
+  QrCode,
+  Search,
+  Trash2,
+  UtensilsCrossed,
+  X,
+} from "lucide-react";
+import {
+  deleteMenuItemAction,
+  toggleMenuAvailabilityAction,
+  upsertMenuItemAction,
+} from "@/app/actions/operations";
+import { DishThumbnail } from "@/components/ui/FoodThumbnails";
+import { formatFcfa } from "@/lib/dashboard/metrics";
+import { filterMenuItems, MENU_CATEGORIES } from "@/lib/operations/rules";
+import type { MenuItem } from "@/types/resto";
+
+interface MenuManagerProps {
+  restaurantId: string;
+  restaurantName: string;
+  menuItems: MenuItem[];
+}
+
+export function MenuManager({
+  restaurantId,
+  restaurantName,
+  menuItems,
+}: MenuManagerProps) {
+  const router = useRouter();
+  const [categoryFilter, setCategoryFilter] = useState<string>("Toutes");
+  const [availabilityFilter, setAvailabilityFilter] = useState<
+    "tous" | "disponible" | "indisponible"
+  >("tous");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [modalOpen, setModalOpen] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [editingItem, setEditingItem] = useState<MenuItem | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isPending, startTransition] = useTransition();
+
+  // Form state
+  const [name, setName] = useState("");
+  const [category, setCategory] = useState<string>(MENU_CATEGORIES[1]);
+  const [priceFcfa, setPriceFcfa] = useState<string>("5000");
+  const [description, setDescription] = useState("");
+  const [isAvailable, setIsAvailable] = useState(true);
+
+  const categories = useMemo(() => {
+    const set = new Set<string>(MENU_CATEGORIES);
+    for (const item of menuItems) {
+      if (item.category) set.add(item.category);
+    }
+    return ["Toutes", ...Array.from(set)];
+  }, [menuItems]);
+
+  const filteredItems = useMemo(
+    () =>
+      filterMenuItems(menuItems, {
+        category: categoryFilter,
+        availability: availabilityFilter,
+        query: searchQuery,
+      }),
+    [menuItems, categoryFilter, availabilityFilter, searchQuery]
+  );
+
+  const availableByCategory = useMemo(() => {
+    const groups = new Map<string, MenuItem[]>();
+    for (const item of menuItems.filter((m) => m.is_available)) {
+      const list = groups.get(item.category) ?? [];
+      list.push(item);
+      groups.set(item.category, list);
+    }
+    return Array.from(groups.entries());
+  }, [menuItems]);
+
+  const openCreateModal = () => {
+    setEditingItem(null);
+    setName("");
+    setCategory(MENU_CATEGORIES[1]);
+    setPriceFcfa("5000");
+    setDescription("");
+    setIsAvailable(true);
+    setErrorMessage(null);
+    setModalOpen(true);
+  };
+
+  const openEditModal = (item: MenuItem) => {
+    setEditingItem(item);
+    setName(item.name);
+    setCategory(item.category);
+    setPriceFcfa(String(item.price_fcfa));
+    setDescription(item.description ?? "");
+    setIsAvailable(item.is_available);
+    setErrorMessage(null);
+    setModalOpen(true);
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage(null);
+
+    startTransition(async () => {
+      const res = await upsertMenuItemAction({
+        id: editingItem?.id,
+        restaurantId,
+        name,
+        category,
+        description,
+        priceFcfa: Number(priceFcfa),
+        isAvailable,
+      });
+
+      if (res?.error) {
+        setErrorMessage(res.error);
+        return;
+      }
+
+      setModalOpen(false);
+      router.refresh();
+    });
+  };
+
+  const handleToggleAvailability = (item: MenuItem) => {
+    setErrorMessage(null);
+    startTransition(async () => {
+      const res = await toggleMenuAvailabilityAction(
+        restaurantId,
+        item.id,
+        !item.is_available
+      );
+      if (res?.error) setErrorMessage(res.error);
+      else router.refresh();
+    });
+  };
+
+  const handleDelete = (item: MenuItem) => {
+    setErrorMessage(null);
+    startTransition(async () => {
+      const res = await deleteMenuItemAction(restaurantId, item.id);
+      if (res?.error) setErrorMessage(res.error);
+      else router.refresh();
+    });
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h1 className="font-display text-2xl sm:text-[28px] font-bold tracking-tight text-gray-900">
+            Menu numérique
+          </h1>
+          <p className="mt-1 text-sm text-gray-500">
+            Gérez vos plats, tarifs en FCFA et disponibilités en temps réel.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setPreviewOpen(true)}
+            className="inline-flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-gray-700 hover:bg-gray-50 transition-colors whitespace-nowrap"
+          >
+            <Eye className="h-4 w-4 text-[var(--rm-crimson)]" />
+            <span>Aperçu carte client</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="inline-flex items-center gap-2 rounded-lg bg-[var(--rm-crimson)] px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-[var(--rm-crimson-hover)] transition-colors whitespace-nowrap"
+          >
+            <Plus className="h-4 w-4" />
+            <span>Ajouter un plat</span>
+          </button>
+        </div>
+      </div>
+
+      {errorMessage && !modalOpen && (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+        >
+          {errorMessage}
+        </div>
+      )}
+
+      {/* Filter Bar */}
+      <div className="rounded-xl border border-[var(--rm-border)] bg-white p-4 shadow-xs space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {categories.map((cat) => {
+              const active = categoryFilter === cat;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setCategoryFilter(cat)}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    active
+                      ? "bg-[var(--rm-crimson)] text-white"
+                      : "bg-gray-100 text-gray-600 hover:bg-gray-200"
+                  }`}
+                >
+                  {cat}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+            <select
+              aria-label="Filtrer par disponibilité"
+              value={availabilityFilter}
+              onChange={(e) =>
+                setAvailabilityFilter(
+                  e.target.value as "tous" | "disponible" | "indisponible"
+                )
+              }
+              className="rounded-lg border border-gray-200 bg-gray-50/70 px-3 py-2 text-xs font-semibold text-gray-700 focus:border-[var(--rm-crimson)] focus:outline-none"
+            >
+              <option value="tous">Tous les statuts</option>
+              <option value="disponible">Disponibles uniquement</option>
+              <option value="indisponible">Indisponibles</option>
+            </select>
+
+            <div className="relative w-full sm:w-64">
+              <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Rechercher un plat..."
+                aria-label="Rechercher un plat"
+                className="w-full rounded-lg border border-gray-200 bg-gray-50/70 py-2 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 focus:border-[var(--rm-crimson)] focus:bg-white focus:outline-none"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Menu Grid */}
+      {filteredItems.length === 0 ? (
+        <div className="rounded-xl border border-[var(--rm-border)] bg-white p-10 text-center shadow-xs">
+          <UtensilsCrossed className="mx-auto h-9 w-9 text-gray-300" />
+          <p className="mt-3 text-sm font-medium text-gray-700">
+            Aucun plat trouvé dans cette sélection.
+          </p>
+          <p className="mt-1 text-xs text-gray-500">
+            Ajoutez un plat ou réinitialisez les filtres.
+          </p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+          {filteredItems.map((item) => (
+            <article
+              key={item.id}
+              className={`rounded-xl border bg-white p-5 shadow-xs flex flex-col justify-between gap-4 transition-opacity ${
+                item.is_available
+                  ? "border-[var(--rm-border)]"
+                  : "border-gray-200 opacity-75"
+              }`}
+            >
+              <div className="space-y-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <DishThumbnail name={item.name} />
+                    <div className="min-w-0">
+                      <h2 className="truncate font-display text-base font-bold text-gray-900">
+                        {item.name}
+                      </h2>
+                      <p className="text-xs font-medium text-gray-500">
+                        {item.category}
+                      </p>
+                    </div>
+                  </div>
+
+                  <span className="font-display text-base font-bold text-[var(--rm-crimson)] tabular-nums whitespace-nowrap">
+                    {formatFcfa(item.price_fcfa)}
+                  </span>
+                </div>
+
+                {item.description ? (
+                  <p className="text-xs leading-relaxed text-gray-600 line-clamp-2">
+                    {item.description}
+                  </p>
+                ) : (
+                  <p className="text-xs italic text-gray-400">
+                    Aucune description renseignée.
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between border-t border-gray-100 pt-3.5 gap-2">
+                <button
+                  type="button"
+                  disabled={isPending}
+                  onClick={() => handleToggleAvailability(item)}
+                  className={`rounded-full px-2.5 py-1 text-xs font-semibold transition-colors ${
+                    item.is_available
+                      ? "bg-[#DCFCE7] text-[#15803D] hover:bg-emerald-200/70"
+                      : "bg-gray-100 text-gray-600 hover:bg-gray-200"
+                  }`}
+                >
+                  {item.is_available ? "Disponible" : "Indisponible"}
+                </button>
+
+                <div className="flex items-center gap-1">
+                  <span className="mr-2 text-xs text-gray-500 tabular-nums">
+                    {item.orders_count} cmd.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openEditModal(item)}
+                    aria-label={`Modifier ${item.name}`}
+                    className="rounded-lg p-1.5 text-gray-500 hover:bg-gray-100 hover:text-gray-900"
+                  >
+                    <Pencil className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isPending}
+                    onClick={() => handleDelete(item)}
+                    aria-label={`Supprimer ${item.name}`}
+                    className="rounded-lg p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+
+      {/* Create / Edit Dish Modal */}
+      {modalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="menu-modal-title"
+        >
+          <div className="w-full max-w-lg rounded-2xl border border-[var(--rm-border)] bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-4">
+              <h2
+                id="menu-modal-title"
+                className="font-display text-lg font-bold text-gray-900"
+              >
+                {editingItem ? "Modifier le plat" : "Ajouter un plat au menu"}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                aria-label="Fermer la fenêtre"
+                className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+              {errorMessage && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700"
+                >
+                  {errorMessage}
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="dish-name"
+                  className="block text-xs font-semibold text-gray-700 mb-1.5"
+                >
+                  Nom du plat
+                </label>
+                <input
+                  id="dish-name"
+                  type="text"
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Ex. : Poulet Yassa"
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-900 focus:border-[var(--rm-crimson)] focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="dish-category"
+                    className="block text-xs font-semibold text-gray-700 mb-1.5"
+                  >
+                    Catégorie
+                  </label>
+                  <select
+                    id="dish-category"
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                    className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 focus:border-[var(--rm-crimson)] focus:outline-none"
+                  >
+                    {MENU_CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="dish-price"
+                    className="block text-xs font-semibold text-gray-700 mb-1.5"
+                  >
+                    Prix (FCFA)
+                  </label>
+                  <input
+                    id="dish-price"
+                    type="number"
+                    min={0}
+                    step={50}
+                    required
+                    value={priceFcfa}
+                    onChange={(e) => setPriceFcfa(e.target.value)}
+                    className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-900 tabular-nums focus:border-[var(--rm-crimson)] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="dish-description"
+                  className="block text-xs font-semibold text-gray-700 mb-1.5"
+                >
+                  Description
+                </label>
+                <textarea
+                  id="dish-description"
+                  rows={3}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="Ingrédients principaux, accompagnement..."
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-900 focus:border-[var(--rm-crimson)] focus:outline-none"
+                />
+              </div>
+
+              <label className="flex items-center gap-2.5 text-sm font-medium text-gray-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={isAvailable}
+                  onChange={(e) => setIsAvailable(e.target.checked)}
+                  className="h-4 w-4 rounded border-gray-300 accent-[var(--rm-crimson)]"
+                />
+                <span>Disponible immédiatement à la commande</span>
+              </label>
+
+              <div className="flex items-center justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={isPending}
+                  className="rounded-lg bg-[var(--rm-crimson)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--rm-crimson-hover)] disabled:opacity-50"
+                >
+                  {isPending
+                    ? "Enregistrement..."
+                    : editingItem
+                      ? "Enregistrer"
+                      : "Ajouter"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Digital Menu Client Preview Modal */}
+      {previewOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="menu-preview-title"
+        >
+          <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-[var(--rm-border)] bg-white shadow-xl">
+            <div className="bg-gradient-to-r from-[var(--rm-sidebar-from)] to-[var(--rm-sidebar-to)] px-6 py-5 text-white flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-white/15">
+                  <QrCode className="h-5 w-5 text-white" />
+                </div>
+                <div>
+                  <p className="text-xs uppercase tracking-wider text-white/80">
+                    Carte numérique client
+                  </p>
+                  <h2
+                    id="menu-preview-title"
+                    className="font-display text-lg font-bold"
+                  >
+                    {restaurantName}
+                  </h2>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setPreviewOpen(false)}
+                aria-label="Fermer l'aperçu"
+                className="rounded-lg p-1.5 text-white/80 hover:bg-white/15 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-6">
+              {availableByCategory.length === 0 ? (
+                <p className="py-6 text-center text-sm text-gray-500">
+                  Aucun plat disponible pour le moment.
+                </p>
+              ) : (
+                availableByCategory.map(([cat, items]) => (
+                  <div key={cat}>
+                    <h3 className="font-display text-sm font-bold uppercase tracking-wider text-[var(--rm-crimson)] border-b border-gray-100 pb-2 mb-3">
+                      {cat}
+                    </h3>
+                    <ul className="space-y-3">
+                      {items.map((item) => (
+                        <li
+                          key={item.id}
+                          className="flex items-start justify-between gap-4"
+                        >
+                          <div className="flex items-start gap-3 min-w-0">
+                            <DishThumbnail name={item.name} />
+                            <div className="min-w-0">
+                              <p className="text-sm font-semibold text-gray-900">
+                                {item.name}
+                              </p>
+                              {item.description && (
+                                <p className="text-xs text-gray-500 mt-0.5">
+                                  {item.description}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                          <span className="font-display text-sm font-bold text-gray-900 tabular-nums whitespace-nowrap">
+                            {formatFcfa(item.price_fcfa)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

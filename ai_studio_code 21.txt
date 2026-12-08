@@ -1,0 +1,715 @@
+"use client";
+
+import { useMemo, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import {
+  CheckCircle2,
+  ChefHat,
+  Clock,
+  ConciergeBell,
+  Minus,
+  Plus,
+  Search,
+  Trash2,
+  Users,
+  X,
+} from "lucide-react";
+import {
+  createOrderAction,
+  deleteOrderAction,
+  updateOrderStatusAction,
+} from "@/app/actions/operations";
+import {
+  formatFcfa,
+  formatOrderTime,
+  getOrderStatusMeta,
+} from "@/lib/dashboard/metrics";
+import {
+  computeOrderTotalFcfa,
+  filterOrders,
+  getNextOrderStatus,
+} from "@/lib/operations/rules";
+import type {
+  MenuItem,
+  Order,
+  OrderStatus,
+  RestaurantTable,
+} from "@/types/resto";
+
+interface OrdersManagerProps {
+  restaurantId: string;
+  orders: Order[];
+  menuItems: MenuItem[];
+  tables: RestaurantTable[];
+  initialSelectedOrderId?: string;
+}
+
+const STATUS_TABS: { key: OrderStatus | "toutes"; label: string }[] = [
+  { key: "toutes", label: "Toutes" },
+  { key: "en_attente", label: "En attente" },
+  { key: "en_preparation", label: "En préparation" },
+  { key: "prete", label: "Prêtes" },
+  { key: "terminee", label: "Terminées" },
+];
+
+export function OrdersManager({
+  restaurantId,
+  orders,
+  menuItems,
+  tables,
+  initialSelectedOrderId,
+}: OrdersManagerProps) {
+  const router = useRouter();
+  const [statusFilter, setStatusFilter] = useState<OrderStatus | "toutes">(
+    "toutes"
+  );
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(
+    () =>
+      (initialSelectedOrderId &&
+        orders.find((o) => o.id === initialSelectedOrderId)?.id) ??
+      orders[0]?.id ??
+      null
+  );
+  const [createOpen, setCreateOpen] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isPending, startTransition] = useTransition();
+
+  // New order modal state
+  const availableMenu = useMemo(
+    () => menuItems.filter((m) => m.is_available),
+    [menuItems]
+  );
+  const [selectedTableId, setSelectedTableId] = useState<string>(
+    tables[0]?.id ?? ""
+  );
+  const [guestsCount, setGuestsCount] = useState<number>(2);
+  const [notes, setNotes] = useState("");
+  const [cartQuantities, setCartQuantities] = useState<Record<string, number>>(
+    {}
+  );
+
+  const filteredOrders = useMemo(
+    () => filterOrders(orders, { status: statusFilter, query: searchQuery }),
+    [orders, statusFilter, searchQuery]
+  );
+
+  const activeOrder = useMemo(() => {
+    return (
+      filteredOrders.find((o) => o.id === selectedOrderId) ??
+      orders.find((o) => o.id === selectedOrderId) ??
+      filteredOrders[0] ??
+      null
+    );
+  }, [filteredOrders, orders, selectedOrderId]);
+
+  const countsByStatus = useMemo(() => {
+    return {
+      toutes: orders.length,
+      en_attente: orders.filter((o) => o.status === "en_attente").length,
+      en_preparation: orders.filter((o) => o.status === "en_preparation").length,
+      prete: orders.filter((o) => o.status === "prete").length,
+      terminee: orders.filter((o) => o.status === "terminee").length,
+    };
+  }, [orders]);
+
+  const draftLines = useMemo(() => {
+    return availableMenu
+      .filter((item) => (cartQuantities[item.id] ?? 0) > 0)
+      .map((item) => ({
+        menuItemId: item.id,
+        name: item.name,
+        quantity: cartQuantities[item.id] ?? 0,
+        unit_price_fcfa: item.price_fcfa,
+      }));
+  }, [availableMenu, cartQuantities]);
+
+  const draftTotalFcfa = useMemo(
+    () => computeOrderTotalFcfa(draftLines),
+    [draftLines]
+  );
+
+  const adjustDraftQty = (menuItemId: string, delta: number) => {
+    setCartQuantities((prev) => {
+      const next = Math.max(0, (prev[menuItemId] ?? 0) + delta);
+      if (next === 0) {
+        const clone = { ...prev };
+        delete clone[menuItemId];
+        return clone;
+      }
+      return { ...prev, [menuItemId]: next };
+    });
+  };
+
+  const resetModal = () => {
+    setSelectedTableId(tables[0]?.id ?? "");
+    setGuestsCount(2);
+    setNotes("");
+    setCartQuantities({});
+    setErrorMessage(null);
+  };
+
+  const handleOpenCreate = () => {
+    resetModal();
+    setCreateOpen(true);
+  };
+
+  const handleCreateOrder = (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage(null);
+
+    if (draftLines.length === 0) {
+      setErrorMessage("Ajoutez au moins un plat à la commande.");
+      return;
+    }
+
+    startTransition(async () => {
+      const result = await createOrderAction({
+        restaurantId,
+        tableId: selectedTableId || null,
+        tableLabelFallback: selectedTableId ? undefined : "À emporter",
+        guestsCount,
+        notes,
+        lines: draftLines.map((l) => ({
+          menuItemId: l.menuItemId,
+          quantity: l.quantity,
+        })),
+      });
+
+      if (result?.error) {
+        setErrorMessage(result.error);
+        return;
+      }
+
+      setCreateOpen(false);
+      if (result?.orderId) {
+        setSelectedOrderId(result.orderId);
+      }
+      router.refresh();
+    });
+  };
+
+  const handleStatusChange = (orderId: string, nextStatus: OrderStatus) => {
+    setErrorMessage(null);
+    startTransition(async () => {
+      const res = await updateOrderStatusAction(
+        restaurantId,
+        orderId,
+        nextStatus
+      );
+      if (res?.error) {
+        setErrorMessage(res.error);
+        return;
+      }
+      router.refresh();
+    });
+  };
+
+  const handleDeleteOrder = (order: Order) => {
+    setErrorMessage(null);
+    startTransition(async () => {
+      const res = await deleteOrderAction(restaurantId, order.id);
+      if (res?.error) {
+        setErrorMessage(res.error);
+        return;
+      }
+      if (selectedOrderId === order.id) {
+        setSelectedOrderId(null);
+      }
+      router.refresh();
+    });
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h1 className="font-display text-2xl sm:text-[28px] font-bold tracking-tight text-gray-900">
+            Commandes
+          </h1>
+          <p className="mt-1 text-sm text-gray-500">
+            Suivi en temps réel de la cuisine au service en salle.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleOpenCreate}
+          className="inline-flex items-center justify-center gap-2 rounded-lg bg-[var(--rm-crimson)] px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-[var(--rm-crimson-hover)] transition-colors whitespace-nowrap"
+        >
+          <Plus className="h-4 w-4" />
+          <span>Nouvelle commande</span>
+        </button>
+      </div>
+
+      {errorMessage && !createOpen && (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+        >
+          {errorMessage}
+        </div>
+      )}
+
+      {/* Filter bar */}
+      <div className="rounded-xl border border-[var(--rm-border)] bg-white p-4 shadow-xs flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div
+          role="tablist"
+          aria-label="Filtrer les commandes par statut"
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          {STATUS_TABS.map((tab) => {
+            const active = statusFilter === tab.key;
+            const count = countsByStatus[tab.key];
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setStatusFilter(tab.key)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  active
+                    ? "bg-[var(--rm-crimson)] text-white"
+                    : "bg-gray-100 text-gray-600 hover:bg-gray-200"
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
+                    active ? "bg-white/20 text-white" : "bg-white text-gray-700"
+                  }`}
+                >
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="relative w-full lg:w-72">
+          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Rechercher #1247, Table 5, plat..."
+            aria-label="Rechercher une commande"
+            className="w-full rounded-lg border border-gray-200 bg-gray-50/70 py-2 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 focus:border-[var(--rm-crimson)] focus:bg-white focus:outline-none"
+          />
+        </div>
+      </div>
+
+      {/* Main Split View */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* Orders List */}
+        <section
+          aria-label="Liste des commandes"
+          className="lg:col-span-7 rounded-xl border border-[var(--rm-border)] bg-white shadow-xs overflow-hidden"
+        >
+          {filteredOrders.length === 0 ? (
+            <div className="p-10 text-center">
+              <ConciergeBell className="mx-auto h-9 w-9 text-gray-300" />
+              <p className="mt-3 text-sm font-medium text-gray-700">
+                Aucune commande correspondante.
+              </p>
+              <p className="mt-1 text-xs text-gray-500">
+                Modifiez votre filtre ou enregistrez une nouvelle commande.
+              </p>
+            </div>
+          ) : (
+            <ul className="divide-y divide-gray-100">
+              {filteredOrders.map((order) => {
+                const statusMeta = getOrderStatusMeta(order.status);
+                const isSelected = activeOrder?.id === order.id;
+                const nextStep = getNextOrderStatus(order.status);
+
+                return (
+                  <li
+                    key={order.id}
+                    className={`p-4 transition-colors ${
+                      isSelected ? "bg-[#fdf0f1]/55" : "hover:bg-gray-50/80"
+                    }`}
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedOrderId(order.id)}
+                        className="flex flex-1 items-center gap-3 text-left min-w-0"
+                      >
+                        <span className="rounded-md bg-[#fdf0f1] px-2.5 py-1 text-xs font-bold text-[var(--rm-crimson)] tabular-nums shrink-0">
+                          {order.order_code}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 text-sm font-semibold text-gray-900">
+                            <span className="truncate">{order.table_label}</span>
+                            <span className="text-gray-300">•</span>
+                            <span className="text-xs font-normal text-gray-500 tabular-nums">
+                              {formatOrderTime(order.created_at)}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-xs text-gray-500 tabular-nums">
+                            {order.guests_count} couvert
+                            {order.guests_count > 1 ? "s" : ""} •{" "}
+                            <span className="font-semibold text-gray-800">
+                              {formatFcfa(order.total_fcfa)}
+                            </span>
+                          </p>
+                        </div>
+                      </button>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span
+                          className={`rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap ${statusMeta.pillClasses}`}
+                        >
+                          {statusMeta.label}
+                        </span>
+
+                        {nextStep.next && nextStep.actionLabel && (
+                          <button
+                            type="button"
+                            disabled={isPending}
+                            onClick={() =>
+                              handleStatusChange(order.id, nextStep.next!)
+                            }
+                            className="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-700 hover:border-[var(--rm-crimson)] hover:text-[var(--rm-crimson)] transition-colors whitespace-nowrap disabled:opacity-50"
+                          >
+                            {nextStep.actionLabel}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+
+        {/* Detail Panel */}
+        <section
+          aria-label="Détail de la commande sélectionnée"
+          className="lg:col-span-5 rounded-xl border border-[var(--rm-border)] bg-white p-5 sm:p-6 shadow-xs"
+        >
+          {!activeOrder ? (
+            <div className="py-10 text-center text-sm text-gray-500">
+              Sélectionnez une commande pour afficher son détail.
+            </div>
+          ) : (
+            <div className="space-y-5">
+              <div className="flex items-start justify-between gap-3 border-b border-gray-100 pb-4">
+                <div>
+                  <div className="flex items-center gap-2.5">
+                    <span className="rounded-md bg-[#fdf0f1] px-2.5 py-1 text-sm font-bold text-[var(--rm-crimson)] tabular-nums">
+                      {activeOrder.order_code}
+                    </span>
+                    <span
+                      className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+                        getOrderStatusMeta(activeOrder.status).pillClasses
+                      }`}
+                    >
+                      {getOrderStatusMeta(activeOrder.status).label}
+                    </span>
+                  </div>
+                  <p className="mt-2 text-sm font-semibold text-gray-900">
+                    {activeOrder.table_label}
+                  </p>
+                  <div className="mt-1 flex items-center gap-3 text-xs text-gray-500 tabular-nums">
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="h-3.5 w-3.5" />
+                      {formatOrderTime(activeOrder.created_at)}
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <Users className="h-3.5 w-3.5" />
+                      {activeOrder.guests_count} couvert
+                      {activeOrder.guests_count > 1 ? "s" : ""}
+                    </span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isPending}
+                  onClick={() => handleDeleteOrder(activeOrder)}
+                  aria-label={`Supprimer la commande ${activeOrder.order_code}`}
+                  className="rounded-lg p-2 text-gray-400 hover:bg-red-50 hover:text-red-600 transition-colors disabled:opacity-50"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* Order Lines */}
+              <div>
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-2.5">
+                  Articles commandés
+                </h2>
+                {activeOrder.order_items && activeOrder.order_items.length > 0 ? (
+                  <ul className="divide-y divide-gray-100 rounded-lg border border-gray-100 bg-gray-50/50">
+                    {activeOrder.order_items.map((line) => (
+                      <li
+                        key={line.id}
+                        className="flex items-center justify-between gap-3 px-3 py-2.5 text-sm"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-semibold text-gray-900 tabular-nums mr-1.5">
+                            {line.quantity}×
+                          </span>
+                          <span className="text-gray-700">{line.item_name}</span>
+                        </div>
+                        <span className="font-semibold text-gray-900 tabular-nums whitespace-nowrap">
+                          {formatFcfa(line.quantity * line.unit_price_fcfa)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="rounded-lg border border-dashed border-gray-200 px-3 py-3 text-xs text-gray-500">
+                    Ticket de service initialisé ({activeOrder.table_label}).
+                  </p>
+                )}
+              </div>
+
+              {activeOrder.notes && (
+                <div className="rounded-lg bg-amber-50/70 border border-amber-200/70 px-3.5 py-2.5 text-xs text-amber-900">
+                  <span className="font-semibold">Note cuisine :</span>{" "}
+                  {activeOrder.notes}
+                </div>
+              )}
+
+              <div className="flex items-center justify-between border-t border-gray-100 pt-4">
+                <span className="text-sm font-medium text-gray-600">
+                  Total à encaisser
+                </span>
+                <span className="font-display text-xl font-bold text-gray-900 tabular-nums">
+                  {formatFcfa(activeOrder.total_fcfa)}
+                </span>
+              </div>
+
+              {/* Workflow Stepper Buttons */}
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-2">
+                  Avancement cuisine & salle
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      { status: "en_attente", label: "En attente" },
+                      { status: "en_preparation", label: "En préparation" },
+                      { status: "prete", label: "Prête" },
+                      { status: "terminee", label: "Terminée" },
+                    ] as const
+                  ).map((step) => {
+                    const isCurrent = activeOrder.status === step.status;
+                    return (
+                      <button
+                        key={step.status}
+                        type="button"
+                        disabled={isPending || isCurrent}
+                        onClick={() =>
+                          handleStatusChange(activeOrder.id, step.status)
+                        }
+                        className={`flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                          isCurrent
+                            ? "border-[var(--rm-crimson)] bg-[#fdf0f1] text-[var(--rm-crimson)]"
+                            : "border-gray-200 bg-white text-gray-700 hover:bg-gray-50"
+                        }`}
+                      >
+                        {isCurrent && <CheckCircle2 className="h-3.5 w-3.5" />}
+                        <span>{step.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Create Order Modal */}
+      {createOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="create-order-title"
+        >
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-[var(--rm-border)] bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-4">
+              <div className="flex items-center gap-2.5">
+                <ChefHat className="h-5 w-5 text-[var(--rm-crimson)]" />
+                <h2
+                  id="create-order-title"
+                  className="font-display text-lg font-bold text-gray-900"
+                >
+                  Nouvelle commande
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCreateOpen(false)}
+                aria-label="Fermer la fenêtre"
+                className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateOrder} className="mt-5 space-y-5">
+              {errorMessage && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700"
+                >
+                  {errorMessage}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="order-table-select"
+                    className="block text-xs font-semibold text-gray-700 mb-1.5"
+                  >
+                    Table ou service
+                  </label>
+                  <select
+                    id="order-table-select"
+                    value={selectedTableId}
+                    onChange={(e) => setSelectedTableId(e.target.value)}
+                    className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 focus:border-[var(--rm-crimson)] focus:outline-none"
+                  >
+                    {tables.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        Table {t.table_number} ({t.zone} • {t.capacity} pers.)
+                      </option>
+                    ))}
+                    <option value="">À emporter</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="order-guests-input"
+                    className="block text-xs font-semibold text-gray-700 mb-1.5"
+                  >
+                    Nombre de couverts
+                  </label>
+                  <input
+                    id="order-guests-input"
+                    type="number"
+                    min={1}
+                    max={30}
+                    value={guestsCount}
+                    onChange={(e) =>
+                      setGuestsCount(Math.max(1, Number(e.target.value) || 1))
+                    }
+                    className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 tabular-nums focus:border-[var(--rm-crimson)] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <p className="text-xs font-semibold text-gray-700 mb-2">
+                  Sélectionner les plats disponibles
+                </p>
+                {availableMenu.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-gray-200 p-4 text-xs text-gray-500 text-center">
+                    Aucun plat disponible dans le menu numérique.
+                  </p>
+                ) : (
+                  <div className="max-h-60 overflow-y-auto divide-y divide-gray-100 rounded-xl border border-gray-200">
+                    {availableMenu.map((item) => {
+                      const qty = cartQuantities[item.id] ?? 0;
+                      return (
+                        <div
+                          key={item.id}
+                          className="flex items-center justify-between gap-3 px-3.5 py-2.5"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-medium text-gray-900">
+                              {item.name}
+                            </p>
+                            <p className="text-xs text-gray-500 tabular-nums">
+                              {item.category} • {formatFcfa(item.price_fcfa)}
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => adjustDraftQty(item.id, -1)}
+                              aria-label={`Retirer une portion de ${item.name}`}
+                              className="flex h-7 w-7 items-center justify-center rounded-md border border-gray-200 bg-white text-gray-700 hover:bg-gray-50"
+                            >
+                              <Minus className="h-3.5 w-3.5" />
+                            </button>
+                            <span className="w-6 text-center text-sm font-semibold text-gray-900 tabular-nums">
+                              {qty}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => adjustDraftQty(item.id, 1)}
+                              aria-label={`Ajouter une portion de ${item.name}`}
+                              className="flex h-7 w-7 items-center justify-center rounded-md border border-gray-200 bg-white text-gray-700 hover:bg-gray-50"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label
+                  htmlFor="order-notes-input"
+                  className="block text-xs font-semibold text-gray-700 mb-1.5"
+                >
+                  Notes pour la cuisine (optionnel)
+                </label>
+                <input
+                  id="order-notes-input"
+                  type="text"
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="Ex. : Sans piment, cuisson bien cuite..."
+                  className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 placeholder:text-gray-400 focus:border-[var(--rm-crimson)] focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-between rounded-xl bg-gray-50 px-4 py-3 border border-gray-100">
+                <span className="text-sm font-medium text-gray-600">
+                  Total estimé ({draftLines.reduce((s, l) => s + l.quantity, 0)}{" "}
+                  article(s))
+                </span>
+                <span className="font-display text-lg font-bold text-[var(--rm-crimson)] tabular-nums">
+                  {formatFcfa(draftTotalFcfa)}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setCreateOpen(false)}
+                  className="rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={isPending || draftLines.length === 0}
+                  className="rounded-lg bg-[var(--rm-crimson)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--rm-crimson-hover)] disabled:opacity-50"
+                >
+                  {isPending ? "Enregistrement..." : "Créer la commande"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

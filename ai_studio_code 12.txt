@@ -1,69 +1,39 @@
-import { createServerClient } from "@supabase/ssr";
-import { NextResponse, type NextRequest } from "next/server";
-import { getSupabaseEnv } from "./env";
+import { getWorkspaceContext } from "@/lib/supabase/queries";
+import { AppShell } from "@/components/layout/AppShell";
+import { StockManager } from "@/components/operations/StockManager";
 
-const PUBLIC_PATHS = ["/login", "/auth/callback"];
+export const dynamic = "force-dynamic";
 
-function isPublicPath(pathname: string): boolean {
-  return PUBLIC_PATHS.some(
-    (publicPath) =>
-      pathname === publicPath || pathname.startsWith(`${publicPath}/`)
+export default async function StockPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ filter?: string }>;
+}) {
+  const [data, resolvedParams] = await Promise.all([
+    getWorkspaceContext(),
+    searchParams,
+  ]);
+
+  return (
+    <AppShell
+      profile={data.profile}
+      restaurants={data.restaurants}
+      activeRestaurant={data.activeRestaurant}
+      inventory={data.inventory}
+      orders={data.orders}
+    >
+      {data.activeRestaurant ? (
+        <StockManager
+          restaurantId={data.activeRestaurant.id}
+          inventory={data.inventory}
+          initialFilter={resolvedParams.filter}
+        />
+      ) : (
+        <div className="rounded-xl border border-[var(--rm-border)] bg-white p-6 text-sm text-gray-600">
+          Aucun établissement actif. Créez d&apos;abord un restaurant dans les
+          paramètres.
+        </div>
+      )}
+    </AppShell>
   );
-}
-
-export async function updateSession(request: NextRequest) {
-  const { pathname } = request.nextUrl;
-  const { url, anonKey, isConfigured } = getSupabaseEnv();
-
-  if (!isConfigured) {
-    if (!isPublicPath(pathname)) {
-      const loginUrl = request.nextUrl.clone();
-      loginUrl.pathname = "/login";
-      return NextResponse.redirect(loginUrl);
-    }
-    return NextResponse.next({ request });
-  }
-
-  let supabaseResponse = NextResponse.next({ request });
-
-  const supabase = createServerClient(url, anonKey, {
-    cookies: {
-      getAll() {
-        return request.cookies.getAll();
-      },
-      setAll(cookiesToSet) {
-        cookiesToSet.forEach(({ name, value }) =>
-          request.cookies.set(name, value)
-        );
-        supabaseResponse = NextResponse.next({ request });
-        cookiesToSet.forEach(({ name, value, options }) =>
-          supabaseResponse.cookies.set(name, value, options)
-        );
-      },
-    },
-  });
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user && !isPublicPath(pathname)) {
-    const originalSearch = request.nextUrl.search;
-    const loginUrl = request.nextUrl.clone();
-    loginUrl.pathname = "/login";
-    loginUrl.search = "";
-    if (pathname !== "/") {
-      loginUrl.searchParams.set("next", `${pathname}${originalSearch}`);
-    }
-    return NextResponse.redirect(loginUrl);
-  }
-
-  if (user && pathname === "/login") {
-    const homeUrl = request.nextUrl.clone();
-    homeUrl.pathname = "/";
-    homeUrl.search = "";
-    return NextResponse.redirect(homeUrl);
-  }
-
-  return supabaseResponse;
 }

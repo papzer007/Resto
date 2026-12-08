@@ -1,6 +1,47 @@
-{
-  "name": "RestoManager",
-  "description": "Plateforme SaaS de gestion de restaurant (commandes, menu numérique, tables, stocks, personnel et rapports) avec Next.js et Supabase.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+import type { EmailOtpType } from "@supabase/supabase-js";
+import { NextResponse } from "next/server";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { sanitizeRedirectPath } from "@/lib/auth/validation";
+
+function buildRedirectUrl(request: Request, targetPath: string): string {
+  const { origin } = new URL(request.url);
+  const forwardedHost = request.headers.get("x-forwarded-host");
+  const forwardedProto = request.headers.get("x-forwarded-proto") ?? "https";
+
+  if (forwardedHost && !forwardedHost.includes("localhost")) {
+    return `${forwardedProto}://${forwardedHost}${targetPath}`;
+  }
+
+  return `${origin}${targetPath}`;
+}
+
+export async function GET(request: Request) {
+  const { searchParams } = new URL(request.url);
+  const code = searchParams.get("code");
+  const tokenHash = searchParams.get("token_hash");
+  const type = searchParams.get("type") as EmailOtpType | null;
+  const nextPath = sanitizeRedirectPath(searchParams.get("next"));
+
+  const supabase = await createSupabaseServerClient();
+
+  if (supabase && code) {
+    const { error } = await supabase.auth.exchangeCodeForSession(code);
+    if (!error) {
+      return NextResponse.redirect(buildRedirectUrl(request, nextPath));
+    }
+  }
+
+  if (supabase && tokenHash && type) {
+    const { error } = await supabase.auth.verifyOtp({
+      type,
+      token_hash: tokenHash,
+    });
+    if (!error) {
+      return NextResponse.redirect(buildRedirectUrl(request, nextPath));
+    }
+  }
+
+  return NextResponse.redirect(
+    buildRedirectUrl(request, "/login?error=auth_callback")
+  );
 }

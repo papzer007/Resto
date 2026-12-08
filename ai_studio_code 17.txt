@@ -1,51 +1,384 @@
-import { getOrderStatusMeta } from "../dashboard/metrics";
-import type {
-  MenuItem,
-  Order,
-  OrderStatus,
-  ShiftStatus,
-  StaffMember,
-  StaffRole,
-} from "@/types/resto";
+"use client";
 
-export const STAFF_ROLES: StaffRole[] = [
-  "Propriétaire",
-  "Gérant",
-  "Chef cuisinier",
-  "Serveur",
-  "Caissier",
-];
+import { useEffect, useState, useTransition, type ReactNode } from "react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import {
+  BarChart3,
+  Bell,
+  ChefHat,
+  Check,
+  ChevronDown,
+  ConciergeBell,
+  Home,
+  LogOut,
+  Menu,
+  Package,
+  Settings,
+  User,
+  Users,
+  UtensilsCrossed,
+  X,
+} from "lucide-react";
+import { signOutAction } from "@/app/actions/auth";
+import { switchActiveRestaurantAction } from "@/app/actions/restaurant";
+import {
+  formatFrenchHeaderDate,
+  getInventoryStatus,
+} from "@/lib/dashboard/metrics";
+import type { InventoryItem, Order, Profile, Restaurant } from "@/types/resto";
 
-export const SHIFT_STATUSES: ShiftStatus[] = [
-  "en_service",
-  "pause",
-  "hors_service",
-];
-
-export type ReportPeriod = "today" | "7d" | "30d" | "all";
-
-export function getShiftStatusMeta(status: ShiftStatus): {
-  label: string;
-  pillClasses: string;
-} {
-  switch (status) {
-    case "en_service":
-      return {
-        label: "En service",
-        pillClasses: "bg-[#DCFCE7] text-[#15803D]",
-      };
-    case "pause":
-      return {
-        label: "En pause",
-        pillClasses: "bg-[#FEF3C7] text-[#B45309]",
-      };
-    case "hors_service":
-    default:
-      return {
-        label: "Hors service",
-        pillClasses: "bg-[#F3F4F6] text-[#4B5563]",
-      };
-  }
+interface AppShellProps {
+  profile: Profile;
+  restaurants: Restaurant[];
+  activeRestaurant: Restaurant | null;
+  inventory?: InventoryItem[];
+  orders?: Order[];
+  children: ReactNode;
 }
 
-export function filter
+const NAV_ITEMS = [
+  { href: "/", label: "Tableau de bord", icon: Home },
+  { href: "/commandes", label: "Commandes", icon: ConciergeBell },
+  { href: "/menu", label: "Menu numérique", icon: UtensilsCrossed },
+  { href: "/tables", label: "Tables", icon: TableIcon },
+  { href: "/stock", label: "Stock", icon: Package },
+  { href: "/personnel", label: "Personnel", icon: Users },
+  { href: "/rapports", label: "Rapports", icon: BarChart3 },
+  { href: "/parametres", label: "Paramètres", icon: Settings },
+] as const;
+
+function TableIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.9}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <path d="M4 9h16" />
+      <path d="M6 9v9" />
+      <path d="M18 9v9" />
+      <path d="M9 13h6" />
+      <path d="M12 13v5" />
+    </svg>
+  );
+}
+
+export function AppShell({
+  profile,
+  restaurants,
+  activeRestaurant,
+  inventory = [],
+  orders = [],
+  children,
+}: AppShellProps) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [restoMenuOpen, setRestoMenuOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [now, setNow] = useState<Date>(() => new Date());
+  const [isPending, startTransition] = useTransition();
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 30000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const criticalItems = inventory.filter(
+    (item) => getInventoryStatus(item).level === "critique"
+  );
+  const readyOrders = orders.filter((o) => o.status === "prete");
+  const alertCount = criticalItems.length + readyOrders.length;
+
+  const handleSelectRestaurant = (restaurantId: string) => {
+    setRestoMenuOpen(false);
+    if (restaurantId === activeRestaurant?.id) return;
+    startTransition(async () => {
+      await switchActiveRestaurantAction(restaurantId);
+      router.refresh();
+    });
+  };
+
+  const renderSidebarContent = (onNavigate?: () => void) => (
+    <div className="flex h-full flex-col justify-between bg-gradient-to-b from-[var(--rm-sidebar-from)] to-[var(--rm-sidebar-to)] text-white">
+      <div>
+        <div className="flex items-center justify-between px-5 pt-6 pb-7">
+          <Link
+            href="/"
+            onClick={onNavigate}
+            className="flex items-center gap-2.5 focus-visible:outline-2 focus-visible:outline-white rounded-md"
+          >
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/25 bg-white/10">
+              <ChefHat className="h-5 w-5 text-white" />
+            </div>
+            <span className="font-display text-lg font-bold tracking-tight whitespace-nowrap">
+              RestoManager
+            </span>
+          </Link>
+
+          {onNavigate && (
+            <button
+              type="button"
+              onClick={onNavigate}
+              aria-label="Fermer le menu"
+              className="lg:hidden rounded-md p-1.5 text-white/80 hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          )}
+        </div>
+
+        <nav aria-label="Navigation principale" className="space-y-1">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const isActive =
+              item.href === "/"
+                ? pathname === "/"
+                : pathname === item.href || pathname.startsWith(`${item.href}/`);
+
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                onClick={onNavigate}
+                aria-current={isActive ? "page" : undefined}
+                className={`relative flex items-center gap-3 px-5 py-3 text-sm font-medium transition-colors whitespace-nowrap ${
+                  isActive
+                    ? "bg-white/15 text-white font-semibold"
+                    : "text-white/80 hover:bg-white/10 hover:text-white"
+                }`}
+              >
+                {isActive && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r bg-white"
+                  />
+                )}
+                <Icon className="h-[18px] w-[18px] shrink-0" />
+                <span>{item.label}</span>
+              </Link>
+            );
+          })}
+        </nav>
+      </div>
+
+      <div className="border-t border-white/15 px-5 py-4 space-y-3">
+        <div className="flex items-center gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/90 text-[var(--rm-crimson)]">
+            <User className="h-5 w-5" />
+          </div>
+          <div className="min-w-0">
+            <p className="truncate text-sm font-semibold text-white">
+              {profile.full_name}
+            </p>
+            <p className="truncate text-xs text-white/75">{profile.role}</p>
+          </div>
+        </div>
+
+        <form action={signOutAction}>
+          <button
+            type="submit"
+            className="flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-sm font-medium text-white/85 transition-colors hover:bg-white/10 hover:text-white"
+          >
+            <LogOut className="h-4 w-4 shrink-0" />
+            <span>Se déconnecter</span>
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen flex bg-[var(--rm-bg)]">
+      <aside className="hidden lg:block w-[235px] shrink-0 sticky top-0 h-screen">
+        {renderSidebarContent()}
+      </aside>
+
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 flex lg:hidden">
+          <button
+            type="button"
+            aria-label="Fermer le tiroir de navigation"
+            onClick={() => setMobileMenuOpen(false)}
+            className="fixed inset-0 bg-black/45"
+          />
+          <aside className="relative z-10 w-[260px] max-w-[80vw] h-full shadow-xl">
+            {renderSidebarContent(() => setMobileMenuOpen(false))}
+          </aside>
+        </div>
+      )}
+
+      <div className="flex flex-1 min-w-0 flex-col">
+        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-[var(--rm-border)] bg-white px-4 sm:px-7">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Ouvrir la navigation"
+              className="lg:hidden rounded-lg p-2 text-gray-600 hover:bg-gray-100"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setRestoMenuOpen((prev) => !prev)}
+                aria-expanded={restoMenuOpen}
+                disabled={isPending}
+                className="inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-semibold text-gray-900 hover:bg-gray-50 transition-colors whitespace-nowrap"
+              >
+                <span className="truncate max-w-[200px] sm:max-w-[280px]">
+                  {activeRestaurant?.name ?? "Restaurant Le Gourmet"}
+                </span>
+                <ChevronDown className="h-4 w-4 text-gray-500 shrink-0" />
+              </button>
+
+              {restoMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute left-0 mt-1.5 w-64 rounded-xl border border-[var(--rm-border)] bg-white py-1.5 shadow-lg z-40"
+                >
+                  {restaurants.length === 0 ? (
+                    <p className="px-3.5 py-2 text-xs text-gray-500">
+                      Aucun établissement enregistré
+                    </p>
+                  ) : (
+                    restaurants.map((resto) => {
+                      const selected = resto.id === activeRestaurant?.id;
+                      return (
+                        <button
+                          key={resto.id}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => handleSelectRestaurant(resto.id)}
+                          className="flex w-full items-center justify-between px-3.5 py-2 text-left text-sm text-gray-700 hover:bg-gray-50"
+                        >
+                          <span className="truncate font-medium">
+                            {resto.name}
+                          </span>
+                          {selected && (
+                            <Check className="h-4 w-4 text-[var(--rm-crimson)] shrink-0" />
+                          )}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 sm:gap-4 shrink-0">
+            <div className="hidden sm:flex items-center gap-2 text-xs font-medium text-gray-600 whitespace-nowrap">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  activeRestaurant?.is_online !== false
+                    ? "bg-emerald-500"
+                    : "bg-gray-400"
+                }`}
+                aria-hidden="true"
+              />
+              <span>
+                {activeRestaurant?.is_online !== false ? "En ligne" : "Hors ligne"}
+              </span>
+            </div>
+
+            <span
+              aria-hidden="true"
+              className="hidden md:inline-block h-4 w-px bg-gray-200"
+            />
+
+            <time
+              dateTime={now.toISOString()}
+              className="hidden md:inline-block text-xs font-medium text-gray-600 tabular-nums whitespace-nowrap"
+            >
+              {formatFrenchHeaderDate(now)}
+            </time>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setNotifOpen((prev) => !prev)}
+                aria-label={`Notifications (${alertCount} alertes)`}
+                aria-expanded={notifOpen}
+                className="relative flex h-9 w-9 items-center justify-center rounded-lg text-gray-600 hover:bg-gray-100 transition-colors"
+              >
+                <Bell className="h-5 w-5" />
+                {alertCount > 0 && (
+                  <span className="absolute right-1 top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#dc2626] px-1 text-[10px] font-bold text-white tabular-nums">
+                    {alertCount}
+                  </span>
+                )}
+              </button>
+
+              {notifOpen && (
+                <div className="absolute right-0 mt-1.5 w-72 rounded-xl border border-[var(--rm-border)] bg-white p-3 shadow-lg z-40">
+                  <div className="flex items-center justify-between border-b border-gray-100 pb-2 mb-2">
+                    <span className="text-xs font-semibold text-gray-900">
+                      Alertes opérationnelles
+                    </span>
+                    <span className="text-[11px] text-gray-500 tabular-nums">
+                      {alertCount} active{alertCount > 1 ? "s" : ""}
+                    </span>
+                  </div>
+
+                  {alertCount === 0 ? (
+                    <p className="py-3 text-xs text-gray-500 text-center">
+                      Aucune alerte critique pour le moment.
+                    </p>
+                  ) : (
+                    <ul className="space-y-2 text-xs">
+                      {criticalItems.map((item) => (
+                        <li key={item.id}>
+                          <Link
+                            href="/stock?filter=critique"
+                            onClick={() => setNotifOpen(false)}
+                            className="block rounded-lg bg-[#fdf0f1] px-2.5 py-2 text-[#8f0b16] hover:bg-[#fbe3e5]"
+                          >
+                            <span className="font-semibold">{item.name}</span> :{" "}
+                            {item.quantity} {item.unit} restant(s)
+                          </Link>
+                        </li>
+                      ))}
+                      {readyOrders.map((order) => (
+                        <li key={order.id}>
+                          <Link
+                            href="/commandes"
+                            onClick={() => setNotifOpen(false)}
+                            className="block rounded-lg bg-emerald-50 px-2.5 py-2 text-emerald-800 hover:bg-emerald-100"
+                          >
+                            <span className="font-semibold">
+                              Commande {order.order_code}
+                            </span>{" "}
+                            prête ({order.table_label})
+                          </Link>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <Link
+              href="/parametres"
+              aria-label="Paramètres"
+              className="flex h-9 w-9 items-center justify-center rounded-lg text-gray-600 hover:bg-gray-100 transition-colors"
+            >
+              <Settings className="h-5 w-5" />
+            </Link>
+          </div>
+        </header>
+
+        <main className="flex-1 p-5 sm:p-7">{children}</main>
+      </div>
+    </div>
+  );
+}

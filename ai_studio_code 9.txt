@@ -1,37 +1,41 @@
-export interface SupabaseEnvConfig {
-  url: string;
-  anonKey: string;
-  isConfigured: boolean;
-}
+import { getWorkspaceContext } from "@/lib/supabase/queries";
+import { AppShell } from "@/components/layout/AppShell";
+import { OrdersManager } from "@/components/operations/OrdersManager";
 
-export function getSupabaseEnv(
-  customEnv?: Record<string, string | undefined>
-): SupabaseEnvConfig {
-  const rawUrl = customEnv
-    ? customEnv.NEXT_PUBLIC_SUPABASE_URL
-    : process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const rawAnonKey = customEnv
-    ? customEnv.NEXT_PUBLIC_SUPABASE_ANON_KEY
-    : process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+export const dynamic = "force-dynamic";
 
-  const url = (rawUrl ?? "").trim();
-  const anonKey = (rawAnonKey ?? "").trim();
+export default async function CommandesPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ selected?: string }>;
+}) {
+  const [data, resolvedParams] = await Promise.all([
+    getWorkspaceContext(),
+    searchParams,
+  ]);
 
-  const hasValidUrl =
-    url.length > 0 &&
-    (url.startsWith("https://") || url.startsWith("http://")) &&
-    !url.includes("votre-projet");
-
-  const hasValidKey =
-    anonKey.length > 10 && !anonKey.includes("votre_cle");
-
-  return {
-    url,
-    anonKey,
-    isConfigured: hasValidUrl && hasValidKey,
-  };
-}
-
-export function isSupabaseConfigured(): boolean {
-  return getSupabaseEnv().isConfigured;
+  return (
+    <AppShell
+      profile={data.profile}
+      restaurants={data.restaurants}
+      activeRestaurant={data.activeRestaurant}
+      inventory={data.inventory}
+      orders={data.orders}
+    >
+      {data.activeRestaurant ? (
+        <OrdersManager
+          restaurantId={data.activeRestaurant.id}
+          orders={data.orders}
+          menuItems={data.menuItems}
+          tables={data.tables}
+          initialSelectedOrderId={resolvedParams.selected}
+        />
+      ) : (
+        <div className="rounded-xl border border-[var(--rm-border)] bg-white p-6 text-sm text-gray-600">
+          Aucun établissement actif. Créez d&apos;abord un restaurant dans les
+          paramètres.
+        </div>
+      )}
+    </AppShell>
+  );
 }

@@ -1,17 +1,32 @@
-import { createBrowserClient } from "@supabase/ssr";
-import { getSupabaseEnv } from "./env";
+import { getWorkspaceContext } from "@/lib/supabase/queries";
+import { AppShell } from "@/components/layout/AppShell";
+import { MenuManager } from "@/components/operations/MenuManager";
 
-export function createSupabaseBrowserClient() {
-  const { url, anonKey, isConfigured } = getSupabaseEnv({
-    NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL,
-    NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
-  });
+export const dynamic = "force-dynamic";
 
-  if (!isConfigured) {
-    throw new Error(
-      "Configuration Supabase manquante : définissez NEXT_PUBLIC_SUPABASE_URL et NEXT_PUBLIC_SUPABASE_ANON_KEY."
-    );
-  }
+export default async function MenuPage() {
+  const data = await getWorkspaceContext();
 
-  return createBrowserClient(url, anonKey);
+  return (
+    <AppShell
+      profile={data.profile}
+      restaurants={data.restaurants}
+      activeRestaurant={data.activeRestaurant}
+      inventory={data.inventory}
+      orders={data.orders}
+    >
+      {data.activeRestaurant ? (
+        <MenuManager
+          restaurantId={data.activeRestaurant.id}
+          restaurantName={data.activeRestaurant.name}
+          menuItems={data.menuItems}
+        />
+      ) : (
+        <div className="rounded-xl border border-[var(--rm-border)] bg-white p-6 text-sm text-gray-600">
+          Aucun établissement actif. Créez d&apos;abord un restaurant dans les
+          paramètres.
+        </div>
+      )}
+    </AppShell>
+  );
 }

@@ -1,0 +1,174 @@
+"use client";
+
+import { useState } from "react";
+import { BarChart2, ChevronDown } from "lucide-react";
+import { buildSalesSeries, formatFcfa } from "@/lib/dashboard/metrics";
+import type { Order } from "@/types/resto";
+
+interface SalesChartProps {
+  orders: Order[];
+}
+
+export function SalesChart({ orders }: SalesChartProps) {
+  const [range, setRange] = useState<"7d" | "30d" | "month">("7d");
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+
+  const series = buildSalesSeries(orders, range);
+  const rawMax = Math.max(...series.map((p) => p.value), 400000);
+  const yMax = Math.ceil(rawMax / 100000) * 100000;
+  const yTicks = [0, yMax * 0.25, yMax * 0.5, yMax * 0.75, yMax];
+
+  const width = 560;
+  const height = 215;
+  const padLeft = 48;
+  const padRight = 18;
+  const padTop = 16;
+  const padBottom = 30;
+  const plotWidth = width - padLeft - padRight;
+  const plotHeight = height - padTop - padBottom;
+
+  const coords = series.map((point, index) => {
+    const x =
+      series.length === 1
+        ? padLeft + plotWidth / 2
+        : padLeft + (index / (series.length - 1)) * plotWidth;
+    const ratio = yMax > 0 ? point.value / yMax : 0;
+    const y = padTop + plotHeight - ratio * plotHeight;
+    return { x, y, ...point };
+  });
+
+  const linePath = coords.reduce((path, point, idx, arr) => {
+    if (idx === 0) return `M ${point.x} ${point.y}`;
+    const prev = arr[idx - 1];
+    const cpX = (prev.x + point.x) / 2;
+    return `${path} C ${cpX} ${prev.y}, ${cpX} ${point.y}, ${point.x} ${point.y}`;
+  }, "");
+
+  const areaPath =
+    coords.length > 0
+      ? `${linePath} L ${coords[coords.length - 1].x} ${padTop + plotHeight} L ${coords[0].x} ${padTop + plotHeight} Z`
+      : "";
+
+  const formatYLabel = (val: number) => {
+    if (val === 0) return "0";
+    if (val >= 1000000) return `${(val / 1000000).toFixed(1).replace(".0", "")}M`;
+    return `${Math.round(val / 1000)}k`;
+  };
+
+  return (
+    <section className="rounded-xl border border-[var(--rm-border)] bg-white p-5 sm:p-6 shadow-xs flex flex-col justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <div className="flex items-center gap-2.5">
+          <BarChart2 className="h-5 w-5 text-[var(--rm-crimson)]" />
+          <h2 className="font-display text-base font-bold text-gray-900">
+            Évolution des ventes
+          </h2>
+        </div>
+
+        <div className="relative">
+          <select
+            aria-label="Période d'évolution des ventes"
+            value={range}
+            onChange={(e) => setRange(e.target.value as "7d" | "30d" | "month")}
+            className="appearance-none rounded-lg border border-gray-200 bg-white py-1.5 pl-3 pr-8 text-xs font-medium text-gray-700 hover:border-gray-300 focus:border-[var(--rm-crimson)] focus:outline-none"
+          >
+            <option value="7d">7 derniers jours</option>
+            <option value="30d">30 derniers jours</option>
+            <option value="month">Ce mois</option>
+          </select>
+          <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-500" />
+        </div>
+      </div>
+
+      <div className="relative w-full">
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          className="w-full h-auto overflow-visible"
+          role="img"
+          aria-label="Graphique d'évolution des ventes en FCFA"
+        >
+          <defs>
+            <linearGradient id="salesAreaGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#991B1B" stopOpacity="0.20" />
+              <stop offset="100%" stopColor="#991B1B" stopOpacity="0.01" />
+            </linearGradient>
+          </defs>
+
+          {yTicks.map((tick) => {
+            const y = padTop + plotHeight - (tick / yMax) * plotHeight;
+            return (
+              <g key={tick}>
+                <line
+                  x1={padLeft}
+                  y1={y}
+                  x2={width - padRight}
+                  y2={y}
+                  stroke="#EEF0F4"
+                  strokeWidth="1"
+                />
+                <text
+                  x={padLeft - 10}
+                  y={y + 4}
+                  textAnchor="end"
+                  className="fill-gray-500 text-[11px] tabular-nums"
+                >
+                  {formatYLabel(tick)}
+                </text>
+              </g>
+            );
+          })}
+
+          {areaPath && <path d={areaPath} fill="url(#salesAreaGrad)" />}
+
+          {linePath && (
+            <path
+              d={linePath}
+              fill="none"
+              stroke="#8F0B16"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+            />
+          )}
+
+          {coords.map((pt, idx) => (
+            <g
+              key={pt.label}
+              onMouseEnter={() => setHoveredIdx(idx)}
+              onMouseLeave={() => setHoveredIdx(null)}
+              className="cursor-pointer"
+            >
+              <circle
+                cx={pt.x}
+                cy={pt.y}
+                r={hoveredIdx === idx ? 5.5 : 4}
+                fill="#8F0B16"
+                stroke="#FFFFFF"
+                strokeWidth="2"
+              />
+              <text
+                x={pt.x}
+                y={height - 6}
+                textAnchor="middle"
+                className="fill-gray-600 text-[11px] font-medium"
+              >
+                {pt.label}
+              </text>
+            </g>
+          ))}
+        </svg>
+
+        {hoveredIdx !== null && coords[hoveredIdx] && (
+          <div className="pointer-events-none absolute right-4 top-2 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs shadow-sm">
+            <span className="font-semibold text-gray-900">
+              {coords[hoveredIdx].label}
+            </span>
+            <span className="mx-1.5 text-gray-300">·</span>
+            <span className="font-semibold text-[var(--rm-crimson)] tabular-nums">
+              {formatFcfa(coords[hoveredIdx].value)}
+            </span>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

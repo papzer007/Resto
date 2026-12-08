@@ -1,0 +1,504 @@
+"use client";
+
+import { useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import {
+  Building2,
+  Check,
+  Plus,
+  Save,
+  Store,
+  User,
+} from "lucide-react";
+import {
+  createRestaurantAction,
+  updateProfileAction,
+  updateRestaurantSettingsAction,
+} from "@/app/actions/admin";
+import { switchActiveRestaurantAction } from "@/app/actions/restaurant";
+import type { Profile, Restaurant } from "@/types/resto";
+
+interface SettingsManagerProps {
+  userEmail: string;
+  profile: Profile;
+  restaurants: Restaurant[];
+  activeRestaurant: Restaurant;
+}
+
+export function SettingsManager({
+  userEmail,
+  profile,
+  restaurants,
+  activeRestaurant,
+}: SettingsManagerProps) {
+  const router = useRouter();
+  const [isPending, startTransition] = useTransition();
+
+  // Active restaurant form
+  const [restoName, setRestoName] = useState(activeRestaurant.name);
+  const [restoAddress, setRestoAddress] = useState(
+    activeRestaurant.address ?? ""
+  );
+  const [restoPhone, setRestoPhone] = useState(activeRestaurant.phone ?? "");
+  const [taxRate, setTaxRate] = useState(String(activeRestaurant.tax_rate ?? 18));
+  const [isOnline, setIsOnline] = useState(activeRestaurant.is_online !== false);
+  const [restoFeedback, setRestoFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
+
+  // Profile form
+  const [fullName, setFullName] = useState(profile.full_name);
+  const [userRole, setUserRole] = useState(profile.role);
+  const [profileFeedback, setProfileFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
+
+  // New restaurant form
+  const [newName, setNewName] = useState("");
+  const [newAddress, setNewAddress] = useState("");
+  const [newPhone, setNewPhone] = useState("");
+  const [newRestoFeedback, setNewRestoFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
+
+  const handleSaveRestaurant = (e: React.FormEvent) => {
+    e.preventDefault();
+    setRestoFeedback(null);
+    startTransition(async () => {
+      const res = await updateRestaurantSettingsAction({
+        restaurantId: activeRestaurant.id,
+        name: restoName,
+        address: restoAddress,
+        phone: restoPhone,
+        taxRate: Number(taxRate),
+        isOnline,
+      });
+
+      if (res?.error) {
+        setRestoFeedback({ type: "error", text: res.error });
+        return;
+      }
+
+      setRestoFeedback({
+        type: "success",
+        text: "Paramètres de l'établissement enregistrés.",
+      });
+      router.refresh();
+    });
+  };
+
+  const handleSaveProfile = (e: React.FormEvent) => {
+    e.preventDefault();
+    setProfileFeedback(null);
+    startTransition(async () => {
+      const res = await updateProfileAction({
+        fullName,
+        role: userRole,
+      });
+
+      if (res?.error) {
+        setProfileFeedback({ type: "error", text: res.error });
+        return;
+      }
+
+      setProfileFeedback({
+        type: "success",
+        text: "Profil mis à jour.",
+      });
+      router.refresh();
+    });
+  };
+
+  const handleCreateRestaurant = (e: React.FormEvent) => {
+    e.preventDefault();
+    setNewRestoFeedback(null);
+    startTransition(async () => {
+      const res = await createRestaurantAction({
+        name: newName,
+        address: newAddress,
+        phone: newPhone,
+      });
+
+      if (res?.error) {
+        setNewRestoFeedback({ type: "error", text: res.error });
+        return;
+      }
+
+      setNewName("");
+      setNewAddress("");
+      setNewPhone("");
+      setNewRestoFeedback({
+        type: "success",
+        text: "Nouvel établissement créé et activé.",
+      });
+      router.refresh();
+    });
+  };
+
+  const handleSwitchRestaurant = (id: string) => {
+    startTransition(async () => {
+      await switchActiveRestaurantAction(id);
+      router.refresh();
+    });
+  };
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="font-display text-2xl sm:text-[28px] font-bold tracking-tight text-gray-900">
+          Paramètres
+        </h1>
+        <p className="mt-1 text-sm text-gray-500">
+          Configurez votre établissement actif, votre profil et vos points de
+          vente.
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Restaurant Settings */}
+        <section className="lg:col-span-7 rounded-xl border border-[var(--rm-border)] bg-white p-6 shadow-xs">
+          <div className="flex items-center gap-2.5 border-b border-gray-100 pb-4">
+            <Store className="h-5 w-5 text-[var(--rm-crimson)]" />
+            <h2 className="font-display text-base font-bold text-gray-900">
+              Établissement actif
+            </h2>
+          </div>
+
+          <form onSubmit={handleSaveRestaurant} className="mt-5 space-y-4">
+            {restoFeedback && (
+              <div
+                role="status"
+                className={`rounded-lg border px-3.5 py-2.5 text-xs font-medium ${
+                  restoFeedback.type === "success"
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    : "border-red-200 bg-red-50 text-red-700"
+                }`}
+              >
+                {restoFeedback.text}
+              </div>
+            )}
+
+            <div>
+              <label
+                htmlFor="resto-name-input"
+                className="block text-xs font-semibold text-gray-700 mb-1.5"
+              >
+                Nom du restaurant
+              </label>
+              <input
+                id="resto-name-input"
+                type="text"
+                required
+                value={restoName}
+                onChange={(e) => setRestoName(e.target.value)}
+                className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-900 focus:border-[var(--rm-crimson)] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="resto-address-input"
+                className="block text-xs font-semibold text-gray-700 mb-1.5"
+              >
+                Adresse
+              </label>
+              <input
+                id="resto-address-input"
+                type="text"
+                value={restoAddress}
+                onChange={(e) => setRestoAddress(e.target.value)}
+                placeholder="Ex. : Avenue de la Gastronomie, Dakar"
+                className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-900 focus:border-[var(--rm-crimson)] focus:outline-none"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label
+                  htmlFor="resto-phone-input"
+                  className="block text-xs font-semibold text-gray-700 mb-1.5"
+                >
+                  Téléphone
+                </label>
+                <input
+                  id="resto-phone-input"
+                  type="tel"
+                  value={restoPhone}
+                  onChange={(e) => setRestoPhone(e.target.value)}
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-900 focus:border-[var(--rm-crimson)] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="resto-tax-input"
+                  className="block text-xs font-semibold text-gray-700 mb-1.5"
+                >
+                  Taux de TVA (%)
+                </label>
+                <input
+                  id="resto-tax-input"
+                  type="number"
+                  min={0}
+                  max={50}
+                  step="0.5"
+                  value={taxRate}
+                  onChange={(e) => setTaxRate(e.target.value)}
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-900 tabular-nums focus:border-[var(--rm-crimson)] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2.5 pt-1 text-sm font-medium text-gray-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isOnline}
+                onChange={(e) => setIsOnline(e.target.checked)}
+                className="h-4 w-4 rounded border-gray-300 accent-[var(--rm-crimson)]"
+              />
+              <span>Statut du service : En ligne</span>
+            </label>
+
+            <div className="pt-2">
+              <button
+                type="submit"
+                disabled={isPending}
+                className="inline-flex items-center gap-2 rounded-lg bg-[var(--rm-crimson)] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[var(--rm-crimson-hover)] disabled:opacity-50"
+              >
+                <Save className="h-4 w-4" />
+                <span>Enregistrer l&apos;établissement</span>
+              </button>
+            </div>
+          </form>
+        </section>
+
+        {/* User Profile */}
+        <section className="lg:col-span-5 rounded-xl border border-[var(--rm-border)] bg-white p-6 shadow-xs">
+          <div className="flex items-center gap-2.5 border-b border-gray-100 pb-4">
+            <User className="h-5 w-5 text-[var(--rm-crimson)]" />
+            <h2 className="font-display text-base font-bold text-gray-900">
+              Profil utilisateur
+            </h2>
+          </div>
+
+          <form onSubmit={handleSaveProfile} className="mt-5 space-y-4">
+            {profileFeedback && (
+              <div
+                role="status"
+                className={`rounded-lg border px-3.5 py-2.5 text-xs font-medium ${
+                  profileFeedback.type === "success"
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    : "border-red-200 bg-red-50 text-red-700"
+                }`}
+              >
+                {profileFeedback.text}
+              </div>
+            )}
+
+            <div>
+              <label
+                htmlFor="profile-email-readonly"
+                className="block text-xs font-semibold text-gray-700 mb-1.5"
+              >
+                Compte connecté
+              </label>
+              <input
+                id="profile-email-readonly"
+                type="email"
+                readOnly
+                value={userEmail}
+                className="w-full rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-500"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="profile-fullname-input"
+                className="block text-xs font-semibold text-gray-700 mb-1.5"
+              >
+                Nom complet
+              </label>
+              <input
+                id="profile-fullname-input"
+                type="text"
+                required
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-900 focus:border-[var(--rm-crimson)] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="profile-role-input"
+                className="block text-xs font-semibold text-gray-700 mb-1.5"
+              >
+                Fonction affichée
+              </label>
+              <input
+                id="profile-role-input"
+                type="text"
+                required
+                value={userRole}
+                onChange={(e) => setUserRole(e.target.value)}
+                className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-900 focus:border-[var(--rm-crimson)] focus:outline-none"
+              />
+            </div>
+
+            <div className="pt-2">
+              <button
+                type="submit"
+                disabled={isPending}
+                className="inline-flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-4 py-2.5 text-sm font-semibold text-gray-800 hover:bg-gray-50 disabled:opacity-50"
+              >
+                <Save className="h-4 w-4 text-[var(--rm-crimson)]" />
+                <span>Mettre à jour le profil</span>
+              </button>
+            </div>
+          </form>
+        </section>
+      </div>
+
+      {/* Multi-Restaurant Management */}
+      <section className="rounded-xl border border-[var(--rm-border)] bg-white p-6 shadow-xs">
+        <div className="flex items-center gap-2.5 border-b border-gray-100 pb-4">
+          <Building2 className="h-5 w-5 text-[var(--rm-crimson)]" />
+          <h2 className="font-display text-base font-bold text-gray-900">
+            Mes établissements ({restaurants.length})
+          </h2>
+        </div>
+
+        <div className="mt-5 grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-6 space-y-2.5">
+            {restaurants.map((resto) => {
+              const isCurrent = resto.id === activeRestaurant.id;
+              return (
+                <div
+                  key={resto.id}
+                  className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 ${
+                    isCurrent
+                      ? "border-[var(--rm-crimson)] bg-[#fdf0f1]/50"
+                      : "border-gray-200 bg-white"
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-sm text-gray-900">
+                      {resto.name}
+                    </p>
+                    <p className="truncate text-xs text-gray-500">
+                      {resto.address || "Adresse non renseignée"}
+                    </p>
+                  </div>
+
+                  {isCurrent ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--rm-crimson)] px-2.5 py-1 text-xs font-semibold text-white shrink-0">
+                      <Check className="h-3.5 w-3.5" />
+                      Actif
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isPending}
+                      onClick={() => handleSwitchRestaurant(resto.id)}
+                      className="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 shrink-0"
+                    >
+                      Activer
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <form
+            onSubmit={handleCreateRestaurant}
+            className="lg:col-span-6 rounded-xl border border-gray-200 bg-gray-50/70 p-4 space-y-3"
+          >
+            <h3 className="font-display text-sm font-bold text-gray-900">
+              Ajouter un nouvel établissement
+            </h3>
+
+            {newRestoFeedback && (
+              <div
+                role="status"
+                className={`rounded-lg border px-3 py-2 text-xs font-medium ${
+                  newRestoFeedback.type === "success"
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    : "border-red-200 bg-red-50 text-red-700"
+                }`}
+              >
+                {newRestoFeedback.text}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="new-resto-name"
+                  className="block text-xs font-semibold text-gray-700 mb-1"
+                >
+                  Nom
+                </label>
+                <input
+                  id="new-resto-name"
+                  type="text"
+                  required
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="Ex. : Le Gourmet Plateau"
+                  className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 focus:border-[var(--rm-crimson)] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="new-resto-phone"
+                  className="block text-xs font-semibold text-gray-700 mb-1"
+                >
+                  Téléphone
+                </label>
+                <input
+                  id="new-resto-phone"
+                  type="tel"
+                  value={newPhone}
+                  onChange={(e) => setNewPhone(e.target.value)}
+                  placeholder="+221 33 800 00 00"
+                  className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 focus:border-[var(--rm-crimson)] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="new-resto-address"
+                className="block text-xs font-semibold text-gray-700 mb-1"
+              >
+                Adresse
+              </label>
+              <input
+                id="new-resto-address"
+                type="text"
+                value={newAddress}
+                onChange={(e) => setNewAddress(e.target.value)}
+                placeholder="Quartier, ville..."
+                className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 focus:border-[var(--rm-crimson)] focus:outline-none"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={isPending}
+              className="inline-flex items-center gap-2 rounded-lg bg-[var(--rm-crimson)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--rm-crimson-hover)] disabled:opacity-50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Créer et activer</span>
+            </button>
+          </form>
+        </div>
+      </section>
+    </div>
+  );
+}

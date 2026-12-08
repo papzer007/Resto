@@ -1,9 +1,41 @@
-# GEMINI_API_KEY: Required for Gemini AI API calls.
-GEMINI_API_KEY="MY_GEMINI_API_KEY"
+import type { Metadata } from "next";
+import { DM_Sans, Plus_Jakarta_Sans } from "next/font/google";
+import "./globals.css";
 
-# APP_URL: The URL where this applet is hosted.
-APP_URL="MY_APP_URL"
+const plusJakartaSans = Plus_Jakarta_Sans({
+  subsets: ["latin"],
+  weight: ["500", "600", "700"],
+  variable: "--font-jakarta",
+});
 
-# Supabase Configuration (Required for Auth & PostgreSQL database)
-NEXT_PUBLIC_SUPABASE_URL=
-NEXT_PUBLIC_SUPABASE_ANON_KEY=
+const dmSans = DM_Sans({
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+  variable: "--font-dm-sans",
+});
+
+export const metadata: Metadata = {
+  title: "RestoManager — Gestion de Restaurant",
+  description:
+    "Plateforme SaaS de gestion de restaurant (commandes, menu numérique, tables, stocks, personnel et rapports) avec Next.js et Supabase.",
+  openGraph: {
+    title: "RestoManager — Gestion de Restaurant",
+    description:
+      "Plateforme SaaS de gestion de restaurant (commandes, menu numérique, tables, stocks, personnel et rapports) avec Next.js et Supabase.",
+    type: "website",
+  },
+};
+
+export default function RootLayout({
+  children,
+}: Readonly<{
+  children: React.ReactNode;
+}>) {
+  return (
+    <html lang="fr" className={`${plusJakartaSans.variable} ${dmSans.variable}`}>
+      <body className="min-h-screen bg-[var(--rm-bg)] text-[var(--rm-text)] antialiased">
+        {children}
+      </body>
+    </html>
+  );
+}

@@ -1,290 +1,397 @@
-import { getInventoryStatus, type InventoryStatusLevel } from "../dashboard/metrics";
-import type {
-  InventoryItem,
-  MenuItem,
-  Order,
-  OrderStatus,
-  RestaurantTable,
-  TableStatus,
-} from "@/types/resto";
+"use client";
 
-export const MENU_CATEGORIES = [
-  "Entrées",
-  "Plats principaux",
-  "Grillades",
-  "Desserts",
-  "Boissons",
-] as const;
+import { useState, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
+import {
+  AlertCircle,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  Lock,
+  Mail,
+  RefreshCw,
+  User,
+} from "lucide-react";
+import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import {
+  sanitizeRedirectPath,
+  translateSupabaseAuthError,
+  validateAuthInput,
+} from "@/lib/auth/validation";
 
-export const TABLE_ZONES = [
-  "Salle principale",
-  "Terrasse",
-  "Salon VIP",
-] as const;
-
-export const INVENTORY_CATEGORIES = [
-  "Céréales",
-  "Légumes",
-  "Viandes",
-  "Poissons",
-  "Épicerie",
-  "Boissons",
-  "Ingrédients",
-] as const;
-
-export const INVENTORY_UNITS = ["kg", "g", "L", "cl", "pièce(s)", "bouteille(s)"] as const;
-
-export function generateNextOrderCode(
-  orders: Pick<Order, "order_code">[]
-): string {
-  let maxNumber = 1247;
-  for (const order of orders) {
-    const match = /#?(\d+)/.exec(order.order_code);
-    if (match) {
-      const parsed = Number.parseInt(match[1], 10);
-      if (Number.isFinite(parsed) && parsed > maxNumber) {
-        maxNumber = parsed;
-      }
-    }
-  }
-  return `#${maxNumber + 1}`;
+interface AuthFormProps {
+  isConfigured: boolean;
+  nextPath?: string;
+  callbackError?: boolean;
 }
 
-export interface OrderLineCalculationInput {
-  quantity: number;
-  unit_price_fcfa: number;
-}
+export function AuthForm({
+  isConfigured,
+  nextPath,
+  callbackError = false,
+}: AuthFormProps) {
+  const router = useRouter();
+  const [mode, setMode] = useState<"login" | "signup">("login");
+  const [fullName, setFullName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [pendingConfirmationEmail, setPendingConfirmationEmail] = useState<
+    string | null
+  >(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(
+    callbackError
+      ? "Le lien de confirmation a expiré ou est invalide. Demandez un nouvel e-mail ou connectez-vous."
+      : null
+  );
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-export function computeOrderTotalFcfa(
-  lines: OrderLineCalculationInput[]
-): number {
-  return lines.reduce((sum, line) => {
-    const qty = Math.max(0, Math.floor(Number(line.quantity) || 0));
-    const unitPrice = Math.max(0, Math.round(Number(line.unit_price_fcfa) || 0));
-    return sum + qty * unitPrice;
-  }, 0);
-}
-
-export function getNextOrderStatus(status: OrderStatus): {
-  next: OrderStatus | null;
-  actionLabel: string | null;
-} {
-  switch (status) {
-    case "en_attente":
-      return { next: "en_preparation", actionLabel: "Lancer la préparation" };
-    case "en_preparation":
-      return { next: "prete", actionLabel: "Marquer prête" };
-    case "prete":
-      return { next: "terminee", actionLabel: "Terminer la commande" };
-    case "terminee":
-    default:
-      return { next: null, actionLabel: null };
-  }
-}
-
-export function filterOrders(
-  orders: Order[],
-  options: {
-    status?: OrderStatus | "toutes";
-    query?: string;
-  }
-): Order[] {
-  const statusFilter = options.status ?? "toutes";
-  const q = (options.query ?? "").trim().toLowerCase();
-
-  return orders.filter((order) => {
-    if (statusFilter !== "toutes" && order.status !== statusFilter) {
-      return false;
-    }
-    if (!q) return true;
-    return (
-      order.order_code.toLowerCase().includes(q) ||
-      order.table_label.toLowerCase().includes(q) ||
-      (order.notes ?? "").toLowerCase().includes(q) ||
-      (order.order_items ?? []).some((item) =>
-        item.item_name.toLowerCase().includes(q)
-      )
-    );
-  });
-}
-
-export function filterMenuItems(
-  items: MenuItem[],
-  options: {
-    category?: string;
-    availability?: "tous" | "disponible" | "indisponible";
-    query?: string;
-  }
-): MenuItem[] {
-  const category = options.category ?? "Toutes";
-  const availability = options.availability ?? "tous";
-  const q = (options.query ?? "").trim().toLowerCase();
-
-  return items.filter((item) => {
-    if (category !== "Toutes" && item.category !== category) {
-      return false;
-    }
-    if (availability === "disponible" && !item.is_available) return false;
-    if (availability === "indisponible" && item.is_available) return false;
-    if (!q) return true;
-    return (
-      item.name.toLowerCase().includes(q) ||
-      item.category.toLowerCase().includes(q) ||
-      (item.description ?? "").toLowerCase().includes(q)
-    );
-  });
-}
-
-export function validateMenuInput(input: {
-  name: string;
-  category: string;
-  priceFcfa: number;
-}): { valid: boolean; error?: string } {
-  if (!input.name.trim()) {
-    return { valid: false, error: "Le nom du plat est obligatoire." };
-  }
-  if (!input.category.trim()) {
-    return { valid: false, error: "La catégorie est obligatoire." };
-  }
-  if (!Number.isFinite(input.priceFcfa) || input.priceFcfa < 0) {
-    return {
-      valid: false,
-      error: "Le prix en FCFA doit être un nombre positif.",
-    };
-  }
-  return { valid: true };
-}
-
-export function getTableStatusMeta(status: TableStatus): {
-  label: string;
-  badgeClass: string;
-  borderClass: string;
-} {
-  switch (status) {
-    case "libre":
-      return {
-        label: "Libre",
-        badgeClass: "bg-[#DCFCE7] text-[#15803D]",
-        borderClass: "border-emerald-200",
-      };
-    case "occupee":
-      return {
-        label: "Occupée",
-        badgeClass: "bg-[#FDF0F1] text-[#8F0B16]",
-        borderClass: "border-[#F8D7DA]",
-      };
-    case "reservee":
-    default:
-      return {
-        label: "Réservée",
-        badgeClass: "bg-[#FEF3C7] text-[#B45309]",
-        borderClass: "border-amber-200",
-      };
-  }
-}
-
-export function computeTableStats(tables: RestaurantTable[]) {
-  return {
-    total: tables.length,
-    libre: tables.filter((t) => t.status === "libre").length,
-    occupee: tables.filter((t) => t.status === "occupee").length,
-    reservee: tables.filter((t) => t.status === "reservee").length,
-    totalSeats: tables.reduce((sum, t) => sum + Number(t.capacity || 0), 0),
+  const switchMode = (nextMode: "login" | "signup") => {
+    setMode(nextMode);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    setPendingConfirmationEmail(null);
   };
-}
 
-export function validateTableInput(input: {
-  tableNumber: number;
-  capacity: number;
-  zone: string;
-}): { valid: boolean; error?: string } {
-  if (!Number.isInteger(input.tableNumber) || input.tableNumber <= 0) {
-    return {
-      valid: false,
-      error: "Le numéro de table doit être un entier positif.",
-    };
-  }
-  if (!Number.isInteger(input.capacity) || input.capacity <= 0) {
-    return {
-      valid: false,
-      error: "La capacité doit être supérieure à 0.",
-    };
-  }
-  if (!input.zone.trim()) {
-    return { valid: false, error: "La zone est obligatoire." };
-  }
-  return { valid: true };
-}
-
-export function filterInventoryItems(
-  items: InventoryItem[],
-  options: {
-    level?: "tous" | InventoryStatusLevel;
-    query?: string;
-  }
-): InventoryItem[] {
-  const level = options.level ?? "tous";
-  const q = (options.query ?? "").trim().toLowerCase();
-
-  return items.filter((item) => {
-    if (level !== "tous" && getInventoryStatus(item).level !== level) {
-      return false;
+  async function handleResendConfirmation() {
+    if (!pendingConfirmationEmail || !isConfigured) return;
+    setResending(true);
+    setErrorMessage(null);
+    try {
+      const supabase = createSupabaseBrowserClient();
+      const { error } = await supabase.auth.resend({
+        type: "signup",
+        email: pendingConfirmationEmail,
+        options: {
+          emailRedirectTo: `${window.location.origin}/auth/callback`,
+        },
+      });
+      if (error) {
+        setErrorMessage(translateSupabaseAuthError(error.message));
+      } else {
+        setSuccessMessage(
+          `E-mail de confirmation renvoyé à ${pendingConfirmationEmail}. Vérifiez également vos courriers indésirables.`
+        );
+      }
+    } catch {
+      setErrorMessage(
+        "Impossible de renvoyer l'e-mail de confirmation pour le moment."
+      );
+    } finally {
+      setResending(false);
     }
-    if (!q) return true;
-    return (
-      item.name.toLowerCase().includes(q) ||
-      item.category.toLowerCase().includes(q)
-    );
-  });
-}
+  }
 
-export function computeAdjustedQuantity(
-  current: number,
-  delta: number
-): number {
-  const base = Number.isFinite(current) ? current : 0;
-  const step = Number.isFinite(delta) ? delta : 0;
-  const next = Math.max(0, base + step);
-  return Math.round(next * 100) / 100;
-}
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    setPendingConfirmationEmail(null);
 
-export function validateInventoryInput(input: {
-  name: string;
-  unit: string;
-  quantity: number;
-  maxCapacity: number;
-  lowThreshold: number;
-  criticalThreshold: number;
-}): { valid: boolean; error?: string } {
-  if (!input.name.trim()) {
-    return { valid: false, error: "Le nom de l'ingrédient est obligatoire." };
+    const validation = validateAuthInput({
+      mode,
+      email,
+      password,
+      fullName,
+    });
+
+    if (!validation.valid) {
+      setErrorMessage(validation.error ?? "Veuillez vérifier vos informations.");
+      return;
+    }
+
+    if (!isConfigured) {
+      setErrorMessage(
+        "Supabase n'est pas encore configuré. Ajoutez NEXT_PUBLIC_SUPABASE_URL et NEXT_PUBLIC_SUPABASE_ANON_KEY dans votre environnement."
+      );
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const supabase = createSupabaseBrowserClient();
+      const normalizedEmail = email.trim();
+
+      if (mode === "login") {
+        const { error } = await supabase.auth.signInWithPassword({
+          email: normalizedEmail,
+          password,
+        });
+
+        if (error) {
+          if (error.message.toLowerCase().includes("email not confirmed")) {
+            setPendingConfirmationEmail(normalizedEmail);
+          }
+          setErrorMessage(translateSupabaseAuthError(error.message));
+          return;
+        }
+
+        const safeNext = sanitizeRedirectPath(nextPath);
+        router.push(safeNext);
+        router.refresh();
+      } else {
+        const { data, error } = await supabase.auth.signUp({
+          email: normalizedEmail,
+          password,
+          options: {
+            data: {
+              full_name: fullName.trim(),
+            },
+            emailRedirectTo: `${window.location.origin}/auth/callback`,
+          },
+        });
+
+        if (error) {
+          setErrorMessage(translateSupabaseAuthError(error.message));
+          return;
+        }
+
+        if (
+          data.user &&
+          Array.isArray(data.user.identities) &&
+          data.user.identities.length === 0
+        ) {
+          setErrorMessage(
+            "Un compte existe déjà avec cette adresse e-mail. Connectez-vous dans l'onglet « Se connecter » ou confirmez l'e-mail déjà envoyé."
+          );
+          setPendingConfirmationEmail(normalizedEmail);
+          setMode("login");
+          return;
+        }
+
+        if (data.session) {
+          router.push(sanitizeRedirectPath(nextPath));
+          router.refresh();
+          return;
+        }
+
+        setPendingConfirmationEmail(normalizedEmail);
+        setSuccessMessage(
+          `Compte créé pour ${normalizedEmail}. Vérifiez votre boîte mail (et vos spams) pour confirmer votre inscription, ou désactivez « Confirm email » dans Supabase (Authentication → Providers → Email) pour vous connecter immédiatement.`
+        );
+        setMode("login");
+      }
+    } catch {
+      setErrorMessage(
+        "Impossible de joindre le service d'authentification Supabase."
+      );
+    } finally {
+      setLoading(false);
+    }
   }
-  if (!input.unit.trim()) {
-    return { valid: false, error: "L'unité est obligatoire." };
-  }
-  if (!Number.isFinite(input.quantity) || input.quantity < 0) {
-    return {
-      valid: false,
-      error: "La quantité doit être supérieure ou égale à 0.",
-    };
-  }
-  if (!Number.isFinite(input.maxCapacity) || input.maxCapacity <= 0) {
-    return {
-      valid: false,
-      error: "La capacité maximale doit être supérieure à 0.",
-    };
-  }
-  if (
-    !Number.isFinite(input.criticalThreshold) ||
-    input.criticalThreshold < 0 ||
-    !Number.isFinite(input.lowThreshold) ||
-    input.lowThreshold < input.criticalThreshold
-  ) {
-    return {
-      valid: false,
-      error:
-        "Le seuil faible doit être supérieur ou égal au seuil critique.",
-    };
-  }
-  return { valid: true };
+
+  return (
+    <div className="w-full max-w-md rounded-xl bg-white border border-[var(--rm-border)] shadow-sm p-6 sm:p-8">
+      <div className="mb-6">
+        <h2 className="text-2xl font-bold text-gray-900">
+          {mode === "login" ? "Connexion" : "Créer un compte"}
+        </h2>
+        <p className="mt-1.5 text-sm text-gray-600">
+          {mode === "login"
+            ? "Accédez à l'espace de gestion de votre restaurant."
+            : "Démarrez avec Restaurant Le Gourmet préconfiguré."}
+        </p>
+      </div>
+
+      <div
+        role="tablist"
+        aria-label="Mode d'authentification"
+        className="mb-6 grid grid-cols-2 gap-1 rounded-lg bg-gray-100 p-1"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === "login"}
+          onClick={() => switchMode("login")}
+          className={`rounded-md py-2 px-2.5 sm:px-4 text-[13px] sm:text-sm font-medium transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--rm-crimson)] ${
+            mode === "login"
+              ? "bg-white text-gray-900 shadow-xs"
+              : "text-gray-600 hover:text-gray-900"
+          }`}
+        >
+          Se connecter
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === "signup"}
+          onClick={() => switchMode("signup")}
+          className={`rounded-md py-2 px-2.5 sm:px-4 text-[13px] sm:text-sm font-medium transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--rm-crimson)] ${
+            mode === "signup"
+              ? "bg-white text-gray-900 shadow-xs"
+              : "text-gray-600 hover:text-gray-900"
+          }`}
+        >
+          Créer un compte
+        </button>
+      </div>
+
+      {!isConfigured && (
+        <div
+          role="status"
+          className="mb-5 rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900"
+        >
+          <p className="font-semibold">Configuration Supabase requise</p>
+          <p className="mt-1 leading-relaxed text-amber-800">
+            Renseignez <code className="font-mono">NEXT_PUBLIC_SUPABASE_URL</code> et{" "}
+            <code className="font-mono">NEXT_PUBLIC_SUPABASE_ANON_KEY</code> dans{" "}
+            <code className="font-mono">.env.local</code> (ou sur Vercel) puis exécutez{" "}
+            <code className="font-mono">supabase/schema.sql</code>.
+          </p>
+        </div>
+      )}
+
+      {errorMessage && (
+        <div
+          role="alert"
+          className="mb-5 space-y-2 rounded-lg border border-red-200 bg-[#fdf0f1] p-3.5 text-sm text-[#8f0b16]"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{errorMessage}</span>
+          </div>
+          {pendingConfirmationEmail && (
+            <button
+              type="button"
+              disabled={resending}
+              onClick={handleResendConfirmation}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold underline hover:no-underline disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${resending ? "animate-spin" : ""}`}
+              />
+              <span>Renvoyer l&apos;e-mail de confirmation</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {successMessage && (
+        <div
+          role="status"
+          className="mb-5 space-y-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3.5 text-sm text-emerald-800"
+        >
+          <div className="flex items-start gap-2.5">
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{successMessage}</span>
+          </div>
+          {pendingConfirmationEmail && (
+            <button
+              type="button"
+              disabled={resending}
+              onClick={handleResendConfirmation}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold underline hover:no-underline disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${resending ? "animate-spin" : ""}`}
+              />
+              <span>Renvoyer l&apos;e-mail de confirmation</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} noValidate className="space-y-4">
+        {mode === "signup" && (
+          <div>
+            <label
+              htmlFor="auth-full-name"
+              className="block text-sm font-medium text-gray-700 mb-1.5"
+            >
+              Nom complet
+            </label>
+            <div className="relative">
+              <User className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+              <input
+                id="auth-full-name"
+                name="fullName"
+                type="text"
+                autoComplete="name"
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                placeholder="Jean Dupont"
+                className="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3.5 text-sm text-gray-900 placeholder:text-gray-400 focus:border-[var(--rm-crimson)] focus:outline-none focus:ring-2 focus:ring-[var(--rm-crimson)]/15"
+              />
+            </div>
+          </div>
+        )}
+
+        <div>
+          <label
+            htmlFor="auth-email"
+            className="block text-sm font-medium text-gray-700 mb-1.5"
+          >
+            Adresse e-mail
+          </label>
+          <div className="relative">
+            <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+            <input
+              id="auth-email"
+              name="email"
+              type="email"
+              autoComplete="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="jean@legourmet.com"
+              className="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3.5 text-sm text-gray-900 placeholder:text-gray-400 focus:border-[var(--rm-crimson)] focus:outline-none focus:ring-2 focus:ring-[var(--rm-crimson)]/15"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label
+            htmlFor="auth-password"
+            className="block text-sm font-medium text-gray-700 mb-1.5"
+          >
+            Mot de passe
+          </label>
+          <div className="relative">
+            <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+            <input
+              id="auth-password"
+              name="password"
+              type={showPassword ? "text" : "password"}
+              autoComplete={
+                mode === "login" ? "current-password" : "new-password"
+              }
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="••••••••"
+              className="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-10 text-sm text-gray-900 placeholder:text-gray-400 focus:border-[var(--rm-crimson)] focus:outline-none focus:ring-2 focus:ring-[var(--rm-crimson)]/15"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((prev) => !prev)}
+              aria-label={
+                showPassword
+                  ? "Masquer le mot de passe"
+                  : "Afficher le mot de passe"
+              }
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-gray-400 hover:text-gray-700 focus-visible:outline-2 focus-visible:outline-[var(--rm-crimson)]"
+            >
+              {showPassword ? (
+                <EyeOff className="h-4 w-4" />
+              ) : (
+                <Eye className="h-4 w-4" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        <button
+          type="submit"
+          disabled={loading}
+          className="mt-2 w-full rounded-lg bg-[var(--rm-crimson)] px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-[var(--rm-crimson-hover)] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--rm-crimson)]"
+        >
+          {loading
+            ? "Traitement en cours..."
+            : mode === "login"
+              ? "Se connecter"
+              : "Créer mon espace"}
+        </button>
+      </form>
+    </div>
+  );
 }
