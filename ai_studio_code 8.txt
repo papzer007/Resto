@@ -1,0 +1,114 @@
+export type OrderStatus =
+  | "en_attente"
+  | "en_preparation"
+  | "prete"
+  | "terminee";
+
+export type TableStatus = "libre" | "occupee" | "reservee";
+
+export type StaffRole =
+  | "Propriétaire"
+  | "Gérant"
+  | "Chef cuisinier"
+  | "Serveur"
+  | "Caissier";
+
+export type ShiftStatus = "en_service" | "pause" | "hors_service";
+
+export interface Restaurant {
+  id: string;
+  owner_id: string;
+  name: string;
+  address: string;
+  phone: string;
+  currency: string;
+  is_online: boolean;
+  tax_rate: number;
+  created_at: string;
+}
+
+export interface Profile {
+  id: string;
+  full_name: string;
+  role: string;
+  active_restaurant_id: string | null;
+}
+
+export interface MenuItem {
+  id: string;
+  restaurant_id: string;
+  name: string;
+  category: string;
+  description: string;
+  price_fcfa: number;
+  image_url: string;
+  is_available: boolean;
+  orders_count: number;
+}
+
+export interface RestaurantTable {
+  id: string;
+  restaurant_id: string;
+  table_number: number;
+  capacity: number;
+  zone: string;
+  status: TableStatus;
+}
+
+export interface OrderItem {
+  id: string;
+  order_id: string;
+  menu_item_id: string | null;
+  item_name: string;
+  quantity: number;
+  unit_price_fcfa: number;
+}
+
+export interface Order {
+  id: string;
+  restaurant_id: string;
+  order_code: string;
+  table_id: string | null;
+  table_label: string;
+  guests_count: number;
+  status: OrderStatus;
+  total_fcfa: number;
+  notes: string;
+  created_at: string;
+  order_items?: OrderItem[];
+}
+
+export interface InventoryItem {
+  id: string;
+  restaurant_id: string;
+  name: string;
+  category: string;
+  unit: string;
+  quantity: number;
+  max_capacity: number;
+  low_threshold: number;
+  critical_threshold: number;
+  updated_at: string;
+}
+
+export interface StaffMember {
+  id: string;
+  restaurant_id: string;
+  full_name: string;
+  role: StaffRole;
+  phone: string;
+  email: string;
+  shift_status: ShiftStatus;
+}
+
+export interface WorkspaceContextData {
+  userEmail: string;
+  profile: Profile;
+  restaurants: Restaurant[];
+  activeRestaurant: Restaurant | null;
+  orders: Order[];
+  menuItems: MenuItem[];
+  tables: RestaurantTable[];
+  inventory: InventoryItem[];
+  staff: StaffMember[];
+}

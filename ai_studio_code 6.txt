@@ -1,0 +1,70 @@
+import { spawn } from "node:child_process";
+import path from "node:path";
+
+const rawArgs = process.argv.slice(2);
+const nextArgs = [];
+let hasPort = false;
+let hasHostname = false;
+
+for (let i = 0; i < rawArgs.length; i += 1) {
+  const arg = rawArgs[i];
+
+  if (arg === "--host") {
+    const nextVal = rawArgs[i + 1];
+    if (nextVal && !nextVal.startsWith("-")) {
+      nextArgs.push("-H", nextVal);
+      hasHostname = true;
+      i += 1;
+    }
+    continue;
+  }
+
+  if (arg.startsWith("--host=")) {
+    const val = arg.slice("--host=".length);
+    if (val) {
+      nextArgs.push("-H", val);
+      hasHostname = true;
+    }
+    continue;
+  }
+
+  if (arg === "-p" || arg === "--port" || arg.startsWith("--port=")) {
+    hasPort = true;
+  }
+
+  if (arg === "-H" || arg === "--hostname" || arg.startsWith("--hostname=")) {
+    hasHostname = true;
+  }
+
+  nextArgs.push(arg);
+}
+
+if (!hasPort) {
+  nextArgs.push("-p", "3000");
+}
+if (!hasHostname) {
+  nextArgs.push("-H", "0.0.0.0");
+}
+
+const nextBin = path.resolve(process.cwd(), "node_modules", ".bin", "next");
+const child = spawn(nextBin, ["dev", ...nextArgs], {
+  stdio: "inherit",
+  env: process.env,
+});
+
+const forwardSignal = (signal) => {
+  if (!child.killed) {
+    child.kill(signal);
+  }
+};
+
+process.on("SIGINT", () => forwardSignal("SIGINT"));
+process.on("SIGTERM", () => forwardSignal("SIGTERM"));
+
+child.on("exit", (code, signal) => {
+  if (signal) {
+    process.kill(process.pid, signal);
+  } else {
+    process.exit(code ?? 0);
+  }
+});

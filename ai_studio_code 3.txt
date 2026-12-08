@@ -1,0 +1,51 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { NextConfig } from "next";
+
+function loadLocalSupabaseFallback() {
+  const envPath = path.resolve(process.cwd(), ".env.local");
+  if (!fs.existsSync(envPath)) return {};
+
+  const parsed: Record<string, string> = {};
+  const lines = fs.readFileSync(envPath, "utf8").split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eqIndex = trimmed.indexOf("=");
+    if (eqIndex <= 0) continue;
+    const key = trimmed.slice(0, eqIndex).trim();
+    const val = trimmed.slice(eqIndex + 1).trim().replace(/^["']|["']$/g, "");
+    if (key.startsWith("NEXT_PUBLIC_SUPABASE_")) {
+      parsed[key] = val;
+    }
+  }
+  return parsed;
+}
+
+const localSupabase = loadLocalSupabaseFallback();
+const currentUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
+const currentKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? "";
+
+const resolvedUrl = currentUrl.startsWith("http")
+  ? currentUrl
+  : (localSupabase.NEXT_PUBLIC_SUPABASE_URL ?? currentUrl);
+
+const resolvedKey =
+  currentKey.length > 10
+    ? currentKey
+    : (localSupabase.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? currentKey);
+
+if (resolvedUrl) process.env.NEXT_PUBLIC_SUPABASE_URL = resolvedUrl;
+if (resolvedKey) process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = resolvedKey;
+
+const nextConfig: NextConfig = {
+  images: {
+    unoptimized: true,
+  },
+  env: {
+    ...(resolvedUrl ? { NEXT_PUBLIC_SUPABASE_URL: resolvedUrl } : {}),
+    ...(resolvedKey ? { NEXT_PUBLIC_SUPABASE_ANON_KEY: resolvedKey } : {}),
+  },
+};
+
+export default nextConfig;

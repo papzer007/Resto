@@ -1,0 +1,139 @@
+import { redirect } from "next/navigation";
+import { createSupabaseServerClient } from "./server";
+import type {
+  InventoryItem,
+  MenuItem,
+  Order,
+  OrderItem,
+  Profile,
+  Restaurant,
+  RestaurantTable,
+  StaffMember,
+  WorkspaceContextData,
+} from "@/types/resto";
+
+export async function getWorkspaceContext(): Promise<WorkspaceContextData> {
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) {
+    redirect("/login");
+  }
+
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser();
+
+  if (authError || !user) {
+    redirect("/login");
+  }
+
+  const { data: profileRow } = await supabase
+    .from("profiles")
+    .select("id, full_name, role, active_restaurant_id")
+    .eq("id", user.id)
+    .maybeSingle();
+
+  const { data: restaurantRows } = await supabase
+    .from("restaurants")
+    .select("id, owner_id, name, address, phone, currency, is_online, tax_rate, created_at")
+    .order("created_at", { ascending: true });
+
+  const restaurants: Restaurant[] = (restaurantRows ?? []) as Restaurant[];
+
+  const profile: Profile = (profileRow as Profile | null) ?? {
+    id: user.id,
+    full_name:
+      (user.user_metadata?.full_name as string | undefined) ?? "Jean Dupont",
+    role: "Propriétaire",
+    active_restaurant_id: restaurants[0]?.id ?? null,
+  };
+
+  const activeRestaurant =
+    restaurants.find((r) => r.id === profile.active_restaurant_id) ??
+    restaurants[0] ??
+    null;
+
+  if (!activeRestaurant) {
+    return {
+      userEmail: user.email ?? "",
+      profile,
+      restaurants,
+      activeRestaurant: null,
+      orders: [],
+      menuItems: [],
+      tables: [],
+      inventory: [],
+      staff: [],
+    };
+  }
+
+  const [ordersRes, menuRes, tablesRes, inventoryRes, staffRes] =
+    await Promise.all([
+      supabase
+        .from("orders")
+        .select(
+          "id, restaurant_id, order_code, table_id, table_label, guests_count, status, total_fcfa, notes, created_at"
+        )
+        .eq("restaurant_id", activeRestaurant.id)
+        .order("created_at", { ascending: false }),
+      supabase
+        .from("menu_items")
+        .select(
+          "id, restaurant_id, name, category, description, price_fcfa, image_url, is_available, orders_count"
+        )
+        .eq("restaurant_id", activeRestaurant.id)
+        .order("orders_count", { ascending: false }),
+      supabase
+        .from("restaurant_tables")
+        .select("id, restaurant_id, table_number, capacity, zone, status")
+        .eq("restaurant_id", activeRestaurant.id)
+        .order("table_number", { ascending: true }),
+      supabase
+        .from("inventory_items")
+        .select(
+          "id, restaurant_id, name, category, unit, quantity, max_capacity, low_threshold, critical_threshold, updated_at"
+        )
+        .eq("restaurant_id", activeRestaurant.id)
+        .order("name", { ascending: true }),
+      supabase
+        .from("staff_members")
+        .select("id, restaurant_id, full_name, role, phone, email, shift_status")
+        .eq("restaurant_id", activeRestaurant.id)
+        .order("created_at", { ascending: true }),
+    ]);
+
+  const rawOrders = (ordersRes.data ?? []) as Order[];
+  const orderIds = rawOrders.map((o) => o.id);
+
+  let itemsByOrder = new Map<string, OrderItem[]>();
+  if (orderIds.length > 0) {
+    const { data: orderItemsRows } = await supabase
+      .from("order_items")
+      .select("id, order_id, menu_item_id, item_name, quantity, unit_price_fcfa")
+      .in("order_id", orderIds);
+
+    itemsByOrder = new Map<string, OrderItem[]>();
+    for (const row of (orderItemsRows ?? []) as OrderItem[]) {
+      const list = itemsByOrder.get(row.order_id) ?? [];
+      list.push(row);
+      itemsByOrder.set(row.order_id, list);
+    }
+  }
+
+  const orders: Order[] = rawOrders.map((order) => ({
+    ...order,
+    order_items: itemsByOrder.get(order.id) ?? [],
+  }));
+
+  return {
+    userEmail: user.email ?? "",
+    profile,
+    restaurants,
+    activeRestaurant,
+    orders,
+    menuItems: (menuRes.data ?? []) as MenuItem[],
+    tables: (tablesRes.data ?? []) as RestaurantTable[],
+    inventory: (inventoryRes.data ?? []) as InventoryItem[],
+    staff: (staffRes.data ?? []) as StaffMember[],
+  };
+}

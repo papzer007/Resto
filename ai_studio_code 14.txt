@@ -1,0 +1,102 @@
+export interface AuthValidationInput {
+  mode: "login" | "signup";
+  email: string;
+  password: string;
+  fullName?: string;
+}
+
+export interface AuthValidationResult {
+  valid: boolean;
+  error?: string;
+}
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function validateAuthInput(input: AuthValidationInput): AuthValidationResult {
+  const email = input.email.trim();
+  const password = input.password;
+  const fullName = (input.fullName ?? "").trim();
+
+  if (input.mode === "signup" && fullName.length < 2) {
+    return {
+      valid: false,
+      error: "Veuillez saisir votre nom complet (au moins 2 caractères).",
+    };
+  }
+
+  if (!EMAIL_PATTERN.test(email)) {
+    return {
+      valid: false,
+      error: "Veuillez saisir une adresse e-mail valide.",
+    };
+  }
+
+  if (password.length < 6) {
+    return {
+      valid: false,
+      error: "Le mot de passe doit contenir au moins 6 caractères.",
+    };
+  }
+
+  return { valid: true };
+}
+
+export function translateSupabaseAuthError(message: string): string {
+  const normalized = message.toLowerCase();
+
+  if (normalized.includes("invalid login credentials")) {
+    return "Adresse e-mail ou mot de passe incorrect.";
+  }
+  if (normalized.includes("email not confirmed")) {
+    return "Adresse e-mail non confirmée. Cliquez sur le lien reçu par e-mail ou désactivez « Confirm email » dans Supabase (Authentication → Providers → Email).";
+  }
+  if (
+    normalized.includes("user already registered") ||
+    normalized.includes("already been registered")
+  ) {
+    return "Un compte existe déjà avec cette adresse e-mail. Utilisez l'onglet « Se connecter ».";
+  }
+  if (
+    normalized.includes("unable to validate email") ||
+    normalized.includes("email_address_invalid") ||
+    normalized.includes("invalid email") ||
+    (normalized.includes("email address") && normalized.includes("invalid"))
+  ) {
+    return "Cette adresse e-mail est refusée par Supabase. Vérifiez l'orthographe ou utilisez une autre adresse valide.";
+  }
+  if (
+    normalized.includes("signup is disabled") ||
+    normalized.includes("signups not allowed")
+  ) {
+    return "L'inscription est désactivée dans votre projet Supabase (Authentication → Providers → Email).";
+  }
+  if (normalized.includes("database error saving new user")) {
+    return "Erreur de base de données lors de l'initialisation du compte. Vérifiez que supabase/schema.sql a bien été exécuté dans Supabase.";
+  }
+  if (
+    normalized.includes("password should be at least") ||
+    normalized.includes("weak password")
+  ) {
+    return "Le mot de passe doit contenir au moins 6 caractères.";
+  }
+  if (
+    normalized.includes("rate limit") ||
+    normalized.includes("too many requests") ||
+    normalized.includes("email_send_rate_limit")
+  ) {
+    return "Limite d'envoi d'e-mails Supabase atteinte. Patientez quelques minutes ou désactivez « Confirm email » dans Supabase → Authentication → Providers → Email.";
+  }
+
+  return message
+    ? `Erreur d'authentification Supabase : ${message}`
+    : "Une erreur d'authentification est survenue. Veuillez réessayer.";
+}
+
+export function sanitizeRedirectPath(rawPath: string | null | undefined): string {
+  if (!rawPath) return "/";
+  const trimmed = rawPath.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.startsWith("/\\")) {
+    return "/";
+  }
+  return trimmed;
+}

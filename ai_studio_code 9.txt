@@ -1,0 +1,37 @@
+export interface SupabaseEnvConfig {
+  url: string;
+  anonKey: string;
+  isConfigured: boolean;
+}
+
+export function getSupabaseEnv(
+  customEnv?: Record<string, string | undefined>
+): SupabaseEnvConfig {
+  const rawUrl = customEnv
+    ? customEnv.NEXT_PUBLIC_SUPABASE_URL
+    : process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const rawAnonKey = customEnv
+    ? customEnv.NEXT_PUBLIC_SUPABASE_ANON_KEY
+    : process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
+  const url = (rawUrl ?? "").trim();
+  const anonKey = (rawAnonKey ?? "").trim();
+
+  const hasValidUrl =
+    url.length > 0 &&
+    (url.startsWith("https://") || url.startsWith("http://")) &&
+    !url.includes("votre-projet");
+
+  const hasValidKey =
+    anonKey.length > 10 && !anonKey.includes("votre_cle");
+
+  return {
+    url,
+    anonKey,
+    isConfigured: hasValidUrl && hasValidKey,
+  };
+}
+
+export function isSupabaseConfigured(): boolean {
+  return getSupabaseEnv().isConfigured;
+}

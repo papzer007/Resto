@@ -1,0 +1,290 @@
+import { getInventoryStatus, type InventoryStatusLevel } from "../dashboard/metrics";
+import type {
+  InventoryItem,
+  MenuItem,
+  Order,
+  OrderStatus,
+  RestaurantTable,
+  TableStatus,
+} from "@/types/resto";
+
+export const MENU_CATEGORIES = [
+  "Entrées",
+  "Plats principaux",
+  "Grillades",
+  "Desserts",
+  "Boissons",
+] as const;
+
+export const TABLE_ZONES = [
+  "Salle principale",
+  "Terrasse",
+  "Salon VIP",
+] as const;
+
+export const INVENTORY_CATEGORIES = [
+  "Céréales",
+  "Légumes",
+  "Viandes",
+  "Poissons",
+  "Épicerie",
+  "Boissons",
+  "Ingrédients",
+] as const;
+
+export const INVENTORY_UNITS = ["kg", "g", "L", "cl", "pièce(s)", "bouteille(s)"] as const;
+
+export function generateNextOrderCode(
+  orders: Pick<Order, "order_code">[]
+): string {
+  let maxNumber = 1247;
+  for (const order of orders) {
+    const match = /#?(\d+)/.exec(order.order_code);
+    if (match) {
+      const parsed = Number.parseInt(match[1], 10);
+      if (Number.isFinite(parsed) && parsed > maxNumber) {
+        maxNumber = parsed;
+      }
+    }
+  }
+  return `#${maxNumber + 1}`;
+}
+
+export interface OrderLineCalculationInput {
+  quantity: number;
+  unit_price_fcfa: number;
+}
+
+export function computeOrderTotalFcfa(
+  lines: OrderLineCalculationInput[]
+): number {
+  return lines.reduce((sum, line) => {
+    const qty = Math.max(0, Math.floor(Number(line.quantity) || 0));
+    const unitPrice = Math.max(0, Math.round(Number(line.unit_price_fcfa) || 0));
+    return sum + qty * unitPrice;
+  }, 0);
+}
+
+export function getNextOrderStatus(status: OrderStatus): {
+  next: OrderStatus | null;
+  actionLabel: string | null;
+} {
+  switch (status) {
+    case "en_attente":
+      return { next: "en_preparation", actionLabel: "Lancer la préparation" };
+    case "en_preparation":
+      return { next: "prete", actionLabel: "Marquer prête" };
+    case "prete":
+      return { next: "terminee", actionLabel: "Terminer la commande" };
+    case "terminee":
+    default:
+      return { next: null, actionLabel: null };
+  }
+}
+
+export function filterOrders(
+  orders: Order[],
+  options: {
+    status?: OrderStatus | "toutes";
+    query?: string;
+  }
+): Order[] {
+  const statusFilter = options.status ?? "toutes";
+  const q = (options.query ?? "").trim().toLowerCase();
+
+  return orders.filter((order) => {
+    if (statusFilter !== "toutes" && order.status !== statusFilter) {
+      return false;
+    }
+    if (!q) return true;
+    return (
+      order.order_code.toLowerCase().includes(q) ||
+      order.table_label.toLowerCase().includes(q) ||
+      (order.notes ?? "").toLowerCase().includes(q) ||
+      (order.order_items ?? []).some((item) =>
+        item.item_name.toLowerCase().includes(q)
+      )
+    );
+  });
+}
+
+export function filterMenuItems(
+  items: MenuItem[],
+  options: {
+    category?: string;
+    availability?: "tous" | "disponible" | "indisponible";
+    query?: string;
+  }
+): MenuItem[] {
+  const category = options.category ?? "Toutes";
+  const availability = options.availability ?? "tous";
+  const q = (options.query ?? "").trim().toLowerCase();
+
+  return items.filter((item) => {
+    if (category !== "Toutes" && item.category !== category) {
+      return false;
+    }
+    if (availability === "disponible" && !item.is_available) return false;
+    if (availability === "indisponible" && item.is_available) return false;
+    if (!q) return true;
+    return (
+      item.name.toLowerCase().includes(q) ||
+      item.category.toLowerCase().includes(q) ||
+      (item.description ?? "").toLowerCase().includes(q)
+    );
+  });
+}
+
+export function validateMenuInput(input: {
+  name: string;
+  category: string;
+  priceFcfa: number;
+}): { valid: boolean; error?: string } {
+  if (!input.name.trim()) {
+    return { valid: false, error: "Le nom du plat est obligatoire." };
+  }
+  if (!input.category.trim()) {
+    return { valid: false, error: "La catégorie est obligatoire." };
+  }
+  if (!Number.isFinite(input.priceFcfa) || input.priceFcfa < 0) {
+    return {
+      valid: false,
+      error: "Le prix en FCFA doit être un nombre positif.",
+    };
+  }
+  return { valid: true };
+}
+
+export function getTableStatusMeta(status: TableStatus): {
+  label: string;
+  badgeClass: string;
+  borderClass: string;
+} {
+  switch (status) {
+    case "libre":
+      return {
+        label: "Libre",
+        badgeClass: "bg-[#DCFCE7] text-[#15803D]",
+        borderClass: "border-emerald-200",
+      };
+    case "occupee":
+      return {
+        label: "Occupée",
+        badgeClass: "bg-[#FDF0F1] text-[#8F0B16]",
+        borderClass: "border-[#F8D7DA]",
+      };
+    case "reservee":
+    default:
+      return {
+        label: "Réservée",
+        badgeClass: "bg-[#FEF3C7] text-[#B45309]",
+        borderClass: "border-amber-200",
+      };
+  }
+}
+
+export function computeTableStats(tables: RestaurantTable[]) {
+  return {
+    total: tables.length,
+    libre: tables.filter((t) => t.status === "libre").length,
+    occupee: tables.filter((t) => t.status === "occupee").length,
+    reservee: tables.filter((t) => t.status === "reservee").length,
+    totalSeats: tables.reduce((sum, t) => sum + Number(t.capacity || 0), 0),
+  };
+}
+
+export function validateTableInput(input: {
+  tableNumber: number;
+  capacity: number;
+  zone: string;
+}): { valid: boolean; error?: string } {
+  if (!Number.isInteger(input.tableNumber) || input.tableNumber <= 0) {
+    return {
+      valid: false,
+      error: "Le numéro de table doit être un entier positif.",
+    };
+  }
+  if (!Number.isInteger(input.capacity) || input.capacity <= 0) {
+    return {
+      valid: false,
+      error: "La capacité doit être supérieure à 0.",
+    };
+  }
+  if (!input.zone.trim()) {
+    return { valid: false, error: "La zone est obligatoire." };
+  }
+  return { valid: true };
+}
+
+export function filterInventoryItems(
+  items: InventoryItem[],
+  options: {
+    level?: "tous" | InventoryStatusLevel;
+    query?: string;
+  }
+): InventoryItem[] {
+  const level = options.level ?? "tous";
+  const q = (options.query ?? "").trim().toLowerCase();
+
+  return items.filter((item) => {
+    if (level !== "tous" && getInventoryStatus(item).level !== level) {
+      return false;
+    }
+    if (!q) return true;
+    return (
+      item.name.toLowerCase().includes(q) ||
+      item.category.toLowerCase().includes(q)
+    );
+  });
+}
+
+export function computeAdjustedQuantity(
+  current: number,
+  delta: number
+): number {
+  const base = Number.isFinite(current) ? current : 0;
+  const step = Number.isFinite(delta) ? delta : 0;
+  const next = Math.max(0, base + step);
+  return Math.round(next * 100) / 100;
+}
+
+export function validateInventoryInput(input: {
+  name: string;
+  unit: string;
+  quantity: number;
+  maxCapacity: number;
+  lowThreshold: number;
+  criticalThreshold: number;
+}): { valid: boolean; error?: string } {
+  if (!input.name.trim()) {
+    return { valid: false, error: "Le nom de l'ingrédient est obligatoire." };
+  }
+  if (!input.unit.trim()) {
+    return { valid: false, error: "L'unité est obligatoire." };
+  }
+  if (!Number.isFinite(input.quantity) || input.quantity < 0) {
+    return {
+      valid: false,
+      error: "La quantité doit être supérieure ou égale à 0.",
+    };
+  }
+  if (!Number.isFinite(input.maxCapacity) || input.maxCapacity <= 0) {
+    return {
+      valid: false,
+      error: "La capacité maximale doit être supérieure à 0.",
+    };
+  }
+  if (
+    !Number.isFinite(input.criticalThreshold) ||
+    input.criticalThreshold < 0 ||
+    !Number.isFinite(input.lowThreshold) ||
+    input.lowThreshold < input.criticalThreshold
+  ) {
+    return {
+      valid: false,
+      error:
+        "Le seuil faible doit être supérieur ou égal au seuil critique.",
+    };
+  }
+  return { valid: true };
+}

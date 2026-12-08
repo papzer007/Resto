@@ -1,0 +1,6 @@
+{
+  "name": "RestoManager",
+  "description": "Plateforme SaaS de gestion de restaurant (commandes, menu numérique, tables, stocks, personnel et rapports) avec Next.js et Supabase.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
